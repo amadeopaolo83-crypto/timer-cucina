@@ -1,0 +1,18 @@
+{
+  "id": "prova-rapida",
+  "titolo": "Prova rapida (2 minuti)",
+  "rapida": true,
+  "porzioni": 2,
+  "ingredienti": [
+    {"nome": "Farina", "qta": 100, "unita": "g"},
+    {"nome": "Uova", "qta": 2, "unita": "pz"},
+    {"nome": "Latte", "qta": 200, "unita": "ml"},
+    {"nome": "Sale", "qta": 0}
+  ],
+  "fasi": [
+    {"min_prima": 1.5, "titolo": "Prova fase 1", "testo": "Suona dopo 30 secondi. Pesa {100 g} di farina e {200 ml} di latte."},
+    {"min_prima": 1, "titolo": "Prova fase 2", "testo": "Suona dopo 1 minuto. Rompi {2 pz} di uova."},
+    {"min_prima": 0.5, "titolo": "Prova fase 3", "testo": "Suona dopo 1 minuto e mezzo. Mescola tutto."},
+    {"min_prima": 0, "titolo": "Prova finita", "testo": "Suona dopo 2 minuti. Se hai sentito tutte le fasi, l'app funziona."}
+  ]
+}

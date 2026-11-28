@@ -10,22 +10,29 @@ import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
 import android.media.RingtoneManager
+import android.widget.Toast
 import org.json.JSONObject
 import java.io.File
 import java.util.Locale
 
 object Store {
+    private val BUNDLED = listOf("ossobuco-risotto.json", "prova-rapida.json")
+
     fun dir(ctx: Context): File {
         val d = File(ctx.filesDir, "ricette")
         d.mkdirs()
         return d
     }
 
+    // Le ricette incluse nell'app vengono aggiornate a ogni avvio.
+    // Le ricette importate dall'utente non vengono mai toccate.
     fun seed(ctx: Context) {
-        val f = File(dir(ctx), "ossobuco-risotto.json")
-        if (!f.exists()) {
-            val txt = ctx.assets.open("ossobuco-risotto.json").bufferedReader(Charsets.UTF_8).use { it.readText() }
-            f.writeText(txt, Charsets.UTF_8)
+        for (name in BUNDLED) {
+            try {
+                val txt = ctx.assets.open(name).bufferedReader(Charsets.UTF_8).use { it.readText() }
+                File(dir(ctx), name).writeText(txt, Charsets.UTF_8)
+            } catch (e: Exception) {
+            }
         }
     }
 
@@ -84,36 +91,52 @@ object Alarms {
 
     fun set(ctx: Context, code: Int, whenMs: Long, title: String, text: String) {
         val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val show = PendingIntent.getActivity(ctx, 9999, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        am.setAlarmClock(AlarmManager.AlarmClockInfo(whenMs, show), pi(ctx, code, title, text))
+        val p = pi(ctx, code, title, text)
+        try {
+            val show = PendingIntent.getActivity(ctx, 9999, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+            am.setAlarmClock(AlarmManager.AlarmClockInfo(whenMs, show), p)
+        } catch (e: Exception) {
+            try {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, whenMs, p)
+                Toast.makeText(ctx, "Sveglia non esatta: puo' ritardare di qualche minuto", Toast.LENGTH_LONG).show()
+            } catch (e2: Exception) {
+                Toast.makeText(ctx, "Impossibile programmare il suono", Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     fun cancel(ctx: Context, code: Int) {
-        val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val p = pi(ctx, code, "", "")
-        am.cancel(p)
-        p.cancel()
+        try {
+            val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            val p = pi(ctx, code, "", "")
+            am.cancel(p)
+            p.cancel()
+        } catch (e: Exception) {
+        }
     }
 }
 
 class AlarmReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
-        Notif.channel(ctx)
-        val code = intent.getIntExtra("code", 0)
-        val title = intent.getStringExtra("title") ?: "Timer cucina"
-        val text = intent.getStringExtra("text") ?: ""
-        val open = PendingIntent.getActivity(ctx, 0, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
-        val n = Notification.Builder(ctx, Notif.CH)
-            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
-            .setContentTitle(title)
-            .setContentText(text)
-            .setStyle(Notification.BigTextStyle().bigText(text))
-            .setContentIntent(open)
-            .setAutoCancel(true)
-            .setCategory(Notification.CATEGORY_ALARM)
-            .build()
-        n.flags = n.flags or Notification.FLAG_INSISTENT
-        val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(code, n)
+        try {
+            Notif.channel(ctx)
+            val code = intent.getIntExtra("code", 0)
+            val title = intent.getStringExtra("title") ?: "Timer cucina"
+            val text = intent.getStringExtra("text") ?: ""
+            val open = PendingIntent.getActivity(ctx, 0, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+            val n = Notification.Builder(ctx, Notif.CH)
+                .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setStyle(Notification.BigTextStyle().bigText(text))
+                .setContentIntent(open)
+                .setAutoCancel(true)
+                .setCategory(Notification.CATEGORY_ALARM)
+                .build()
+            n.flags = n.flags or Notification.FLAG_INSISTENT
+            val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            nm.notify(code, n)
+        } catch (e: Exception) {
+        }
     }
 }

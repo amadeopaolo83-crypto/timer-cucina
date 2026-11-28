@@ -11,8 +11,14 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
+import android.view.Gravity
+import android.view.View
 import android.widget.Button
 import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -34,6 +40,9 @@ class MainActivity : Activity() {
     private var countdown: TextView? = null
     private var curT = 0L
     private var curTitle = ""
+
+    // quantita' scalabili nei testi delle fasi: {50 g}, {1,2 l}
+    private val qRe = Regex("\\{([0-9]+(?:[.,][0-9]+)?)\\s*([A-Za-z]*)\\}")
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -90,6 +99,9 @@ class MainActivity : Activity() {
         val b = Button(this)
         b.text = label
         b.setOnClickListener { onClick() }
+        val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        lp.setMargins(0, dp(10), 0, dp(10))
+        b.layoutParams = lp
         return b
     }
 
@@ -99,9 +111,34 @@ class MainActivity : Activity() {
         c.setBackgroundColor(bg)
         c.setPadding(dp(12), dp(10), dp(12), dp(10))
         val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
-        lp.setMargins(0, dp(6), 0, dp(6))
+        lp.setMargins(0, dp(8), 0, dp(8))
         c.layoutParams = lp
         return c
+    }
+
+    private fun numField(initial: String): EditText {
+        val et = EditText(this)
+        et.inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_FLAG_DECIMAL
+        et.setText(initial)
+        et.setSelectAllOnFocus(true)
+        et.textSize = 18f
+        et.gravity = Gravity.CENTER
+        et.layoutParams = LinearLayout.LayoutParams(dp(90), LinearLayout.LayoutParams.WRAP_CONTENT)
+        return et
+    }
+
+    private fun labelView(s: String): TextView {
+        val t = tv(s, 16f)
+        t.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        return t
+    }
+
+    private fun rowOf(vararg v: View): LinearLayout {
+        val r = LinearLayout(this)
+        r.orientation = LinearLayout.HORIZONTAL
+        r.gravity = Gravity.CENTER_VERTICAL
+        for (x in v) r.addView(x)
+        return r
     }
 
     private fun hm(ms: Long): String = SimpleDateFormat("HH:mm", Locale.ITALY).format(Date(ms))
@@ -129,17 +166,19 @@ class MainActivity : Activity() {
         else String.format(Locale.ITALY, "%02d:%02d", m, sec)
     }
 
-    private fun fmtQ(d: Double): String =
-        if (d == Math.floor(d)) d.toLong().toString() else String.format(Locale.ITALY, "%.1f", d)
-
-    private fun ingLine(o: JSONObject): String {
-        val q = o.optDouble("qta", 0.0)
-        val u = o.optString("unita", "")
-        val n = o.optString("nome", "")
-        val nota = o.optString("nota", "")
-        val qs = if (q <= 0.0) "q.b." else fmtQ(q) + (if (u.isNotBlank()) " " + u else "")
-        return qs + " " + n + (if (nota.isNotBlank()) " (" + nota + ")" else "")
+    private fun fmtQ(d: Double): String {
+        if (d >= 10.0) return Math.round(d).toString()
+        val r = Math.round(d * 100.0) / 100.0
+        if (r == Math.floor(r)) return r.toLong().toString()
+        return String.format(Locale.ITALY, "%.2f", r).trimEnd('0')
     }
+
+    private fun scaleText(t: String, factor: Double): String =
+        qRe.replace(t) { m ->
+            val v = m.groupValues[1].replace(',', '.').toDouble() * factor
+            val u = m.groupValues[2]
+            fmtQ(v) + (if (u.isNotEmpty()) " " + u else "")
+        }
 
     private fun loadRun(): JSONObject? {
         val s = Store.prefs(this).getString("run", null) ?: return null
@@ -210,43 +249,113 @@ class MainActivity : Activity() {
         showList()
     }
 
-    // ---------- schermata 2: ora di servizio e ingredienti ----------
+    // ---------- schermata 2: ora, persone e ingredienti ----------
 
     private fun showSetup(rec: JSONObject) {
         screen = "setup"
         root.removeAllViews()
+        val rapida = rec.optBoolean("rapida", false)
         root.addView(tv(rec.optString("titolo"), 22f, true))
-        val por = rec.optInt("porzioni", 0)
-        if (por > 0) root.addView(tv("Per " + por + " persone", 15f))
-        root.addView(tv("A che ora vuoi servire in tavola?", 18f, true))
-        val tp = TimePicker(this)
-        tp.setIs24HourView(true)
-        tp.hour = 19
-        tp.minute = 0
-        root.addView(tp)
-        root.addView(tv("Ingredienti (spunta quelli pronti)", 18f, true))
+
+        val basePor = rec.optInt("porzioni", 0)
         val ing = rec.optJSONArray("ingredienti") ?: JSONArray()
-        for (i in 0 until ing.length()) {
-            val cb = CheckBox(this)
-            cb.text = ingLine(ing.getJSONObject(i))
-            cb.textSize = 16f
-            root.addView(cb)
+        var factor = 1.0
+        var busy = false
+        val fields = ArrayList<EditText?>()
+        val bases = ArrayList<Double>()
+        var porField: EditText? = null
+
+        fun refresh(except: EditText?) {
+            busy = true
+            val pf = porField
+            if (pf != null && pf !== except) pf.setText(fmtQ(basePor * factor))
+            for (i in 0 until fields.size) {
+                val f = fields[i]
+                if (f != null && f !== except) f.setText(fmtQ(bases[i] * factor))
+            }
+            busy = false
         }
+
+        fun watch(et: EditText, base: Double) {
+            et.addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
+                override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    if (busy) return
+                    val v = s.toString().replace(',', '.').toDoubleOrNull()
+                    if (v != null && v > 0.0 && base > 0.0) {
+                        factor = v / base
+                        refresh(et)
+                    }
+                }
+            })
+        }
+
+        var tp: TimePicker? = null
+        if (!rapida) {
+            root.addView(tv("A che ora vuoi servire in tavola?", 18f, true))
+            val p = TimePicker(this)
+            p.setIs24HourView(true)
+            p.hour = 19
+            p.minute = 0
+            root.addView(p)
+            tp = p
+        }
+
+        if (basePor > 0) {
+            root.addView(tv("Quante persone? (cambiando il numero, gli ingredienti si adattano)", 18f, true))
+            val et = numField(fmtQ(basePor.toDouble()))
+            porField = et
+            watch(et, basePor.toDouble())
+            root.addView(rowOf(et, labelView("  persone")))
+        }
+
+        root.addView(tv("Ingredienti: puoi cambiare una quantità e il resto si adatta. Spunta quelli pronti.", 18f, true))
+        for (i in 0 until ing.length()) {
+            val o = ing.getJSONObject(i)
+            val q = o.optDouble("qta", 0.0)
+            val u = o.optString("unita", "")
+            val nota = o.optString("nota", "")
+            val nome = o.optString("nome", "")
+            val cb = CheckBox(this)
+            if (q > 0.0) {
+                val label = (if (u.isNotBlank()) u + " " else "") + nome + (if (nota.isNotBlank()) " (" + nota + ")" else "")
+                val et = numField(fmtQ(q))
+                fields.add(et)
+                bases.add(q)
+                watch(et, q)
+                root.addView(rowOf(cb, et, labelView(" " + label)))
+            } else {
+                fields.add(null)
+                bases.add(0.0)
+                root.addView(rowOf(cb, labelView("q.b. " + nome)))
+            }
+        }
+
         root.addView(tv(" ", 8f))
-        root.addView(button("PARTI") {
-            val c = Calendar.getInstance()
-            c.set(Calendar.HOUR_OF_DAY, tp.hour)
-            c.set(Calendar.MINUTE, tp.minute)
-            c.set(Calendar.SECOND, 0)
-            c.set(Calendar.MILLISECOND, 0)
-            if (c.timeInMillis <= System.currentTimeMillis() + 60000) c.add(Calendar.DAY_OF_YEAR, 1)
-            startRun(rec, c.timeInMillis)
-        })
+        if (rapida) {
+            root.addView(button("PARTI ORA (finisce tra 2 minuti)") {
+                startRun(rec, System.currentTimeMillis() + 120000L, factor)
+            })
+        } else {
+            root.addView(button("PARTI") {
+                val picker = tp
+                val c = Calendar.getInstance()
+                if (picker != null) {
+                    c.set(Calendar.HOUR_OF_DAY, picker.hour)
+                    c.set(Calendar.MINUTE, picker.minute)
+                }
+                c.set(Calendar.SECOND, 0)
+                c.set(Calendar.MILLISECOND, 0)
+                if (c.timeInMillis <= System.currentTimeMillis() + 60000) c.add(Calendar.DAY_OF_YEAR, 1)
+                startRun(rec, c.timeInMillis, factor)
+            })
+        }
         root.addView(button("Indietro") { showList() })
         scroll.scrollTo(0, 0)
     }
 
-    private fun startRun(rec: JSONObject, serve: Long) {
+    private fun startRun(rec: JSONObject, serve: Long, factor: Double) {
         val fasi = rec.getJSONArray("fasi")
         val ts = JSONArray()
         val dn = JSONArray()
@@ -254,11 +363,11 @@ class MainActivity : Activity() {
         var past = 0
         for (i in 0 until fasi.length()) {
             val f = fasi.getJSONObject(i)
-            val t = serve - f.optLong("min_prima", 0L) * 60000L
+            val t = serve - (f.optDouble("min_prima", 0.0) * 60000.0).toLong()
             ts.put(t)
             dn.put(false)
             if (t > now) {
-                Alarms.set(this, i + 1, t, f.optString("titolo"), f.optString("testo"))
+                Alarms.set(this, i + 1, t, f.optString("titolo"), scaleText(f.optString("testo"), factor))
             } else {
                 past++
             }
@@ -266,6 +375,7 @@ class MainActivity : Activity() {
         val run = JSONObject()
         run.put("id", rec.optString("id"))
         run.put("serve", serve)
+        run.put("f", factor)
         run.put("t", ts)
         run.put("done", dn)
         saveRun(run)
@@ -287,12 +397,15 @@ class MainActivity : Activity() {
         }
         screen = "run"
         root.removeAllViews()
+        val factor = run.optDouble("f", 1.0)
         val fasi = rec.getJSONArray("fasi")
         val ts = run.getJSONArray("t")
         val dn = run.getJSONArray("done")
         root.addView(tv(rec.optString("titolo"), 22f, true))
         val serve = run.getLong("serve")
         root.addView(tv("Servizio: " + dayLabel(serve) + " ore " + hm(serve), 16f))
+        val por = rec.optInt("porzioni", 0)
+        if (por > 0) root.addView(tv("Per " + fmtQ(por * factor) + " persone", 16f))
         val cd = tv("", 18f, true, Color.parseColor("#B00020"))
         countdown = cd
         root.addView(cd)
@@ -318,7 +431,7 @@ class MainActivity : Activity() {
             val c = card(bg)
             val head = hm(ts.getLong(i)) + "  " + f.optString("titolo") + (if (done) "  ✔" else "")
             c.addView(tv(head, 18f, true, fg))
-            c.addView(tv(f.optString("testo"), 15f, false, fg))
+            c.addView(tv(scaleText(f.optString("testo"), factor), 15f, false, fg))
             if (isCur) c.addView(button("FATTO") { onFatto(i) })
             root.addView(c)
         }
@@ -373,6 +486,7 @@ class MainActivity : Activity() {
     private fun shift(min: Int) {
         val run = loadRun() ?: return
         val rec = findRecipe(run) ?: return
+        val factor = run.optDouble("f", 1.0)
         val fasi = rec.getJSONArray("fasi")
         val ts = run.getJSONArray("t")
         val dn = run.getJSONArray("done")
@@ -384,7 +498,7 @@ class MainActivity : Activity() {
                 Alarms.cancel(this, i + 1)
                 if (nt > now) {
                     val f = fasi.getJSONObject(i)
-                    Alarms.set(this, i + 1, nt, f.optString("titolo"), f.optString("testo"))
+                    Alarms.set(this, i + 1, nt, f.optString("titolo"), scaleText(f.optString("testo"), factor))
                 }
             }
         }
