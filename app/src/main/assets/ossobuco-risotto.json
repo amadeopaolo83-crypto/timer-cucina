@@ -1,0 +1,36 @@
+{
+  "id": "ossobuco-risotto",
+  "titolo": "Ossibuchi alla milanese con risotto allo zafferano",
+  "porzioni": 4,
+  "ingredienti": [
+    {"nome": "Ossibuchi di vitello", "qta": 4, "unita": "pz", "nota": "alti 3-4 cm, circa 350 g l'uno"},
+    {"nome": "Farina 00", "qta": 50, "unita": "g"},
+    {"nome": "Burro per ossibuchi", "qta": 50, "unita": "g"},
+    {"nome": "Burro per risotto", "qta": 80, "unita": "g", "nota": "40 g soffritto + 40 g mantecatura"},
+    {"nome": "Cipolla", "qta": 1, "unita": "pz", "nota": "per il soffritto degli ossibuchi"},
+    {"nome": "Cipolla piccola o scalogno", "qta": 1, "unita": "pz", "nota": "per il risotto"},
+    {"nome": "Carota", "qta": 1, "unita": "pz"},
+    {"nome": "Sedano", "qta": 1, "unita": "costa"},
+    {"nome": "Vino bianco secco", "qta": 250, "unita": "ml", "nota": "150 ossibuchi + 100 risotto"},
+    {"nome": "Brodo di carne", "qta": 1.6, "unita": "l", "nota": "0,4 ossibuchi + 1,2 risotto"},
+    {"nome": "Riso carnaroli", "qta": 320, "unita": "g"},
+    {"nome": "Zafferano", "qta": 2, "unita": "bustine"},
+    {"nome": "Parmigiano reggiano grattugiato", "qta": 60, "unita": "g"},
+    {"nome": "Prezzemolo", "qta": 1, "unita": "mazzetto"},
+    {"nome": "Limone non trattato", "qta": 1, "unita": "pz"},
+    {"nome": "Aglio", "qta": 1, "unita": "spicchio"},
+    {"nome": "Sale", "qta": 0},
+    {"nome": "Pepe", "qta": 0}
+  ],
+  "fasi": [
+    {"min_prima": 150, "titolo": "Prepara tutto", "testo": "Tira fuori gli ossibuchi dal frigo e incidi il bordo in 2-3 punti. Trita cipolla, carota e sedano. Prepara farina e burro. Metti il brodo a scaldare."},
+    {"min_prima": 135, "titolo": "Rosola gli ossibuchi", "testo": "Infarina gli ossibuchi e rosolali nel burro (50 g), 4-5 minuti per lato. Toglili dal tegame."},
+    {"min_prima": 120, "titolo": "Soffritto e cottura", "testo": "Nello stesso tegame soffriggi cipolla, carota e sedano. Rimetti la carne, sfuma con 150 ml di vino bianco, aggiungi brodo caldo (circa 400 ml) fino a metà altezza, sale, coperchio, fuoco basso."},
+    {"min_prima": 75, "titolo": "Gira gli ossibuchi", "testo": "Girali con delicatezza. Aggiungi un po' di brodo caldo se il sugo asciuga troppo."},
+    {"min_prima": 30, "titolo": "Scopri e prepara", "testo": "Scopri il tegame e lascia restringere il sugo. Prepara la gremolata: prezzemolo tritato, scorza di limone, un po' d'aglio. Sciogli lo zafferano in un mestolo di brodo caldo. Metti sul fuoco 1,2 l di brodo caldo per il risotto."},
+    {"min_prima": 20, "titolo": "Inizia il risotto", "testo": "Soffriggi la cipolla tritata in 40 g di burro, tosta il riso 2 minuti, sfuma con 100 ml di vino. Poi brodo caldo poco alla volta, mescolando."},
+    {"min_prima": 10, "titolo": "Aggiungi lo zafferano", "testo": "Versa lo zafferano sciolto nel risotto e continua ad aggiungere brodo."},
+    {"min_prima": 2, "titolo": "Manteca", "testo": "Spegni il fuoco. Aggiungi 40 g di burro freddo e 60 g di parmigiano, mescola energicamente. Lascia riposare 1 minuto."},
+    {"min_prima": 0, "titolo": "In tavola!", "testo": "Servi l'ossobuco con il sugo e la gremolata sopra, il risotto a fianco."}
+  ]
+}
