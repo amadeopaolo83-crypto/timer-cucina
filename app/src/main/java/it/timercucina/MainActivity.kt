@@ -15,11 +15,13 @@ import android.text.InputType
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Spinner
 import android.widget.TextView
 import android.widget.TimePicker
 import android.widget.Toast
@@ -274,6 +276,17 @@ class MainActivity : Activity() {
 
         val d = Engine.durs(rec)
         val totMin = d.sum()
+
+        val fasiAll = rec.getJSONArray("fasi")
+        val names = ArrayList<String>()
+        for (i in 0 until fasiAll.length()) {
+            names.add((i + 1).toString() + ". " + fasiAll.getJSONObject(i).optString("titolo") + " (" + fmtDur(d[i]) + ")")
+        }
+        val spin = Spinner(this)
+        spin.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, names)
+        root.addView(tv("Da quale passo parti? (i passi prima si considerano già fatti)", 18f, true))
+        root.addView(spin)
+
         var tp: TimePicker? = null
         if (!rapida) {
             root.addView(tv("A che ora vuoi servire in tavola?", 18f, true))
@@ -317,12 +330,8 @@ class MainActivity : Activity() {
         }
 
         root.addView(tv(" ", 8f))
-        if (rapida) {
-            root.addView(button("PARTI ORA (prova di circa " + fmtDur(totMin) + ")") {
-                startRun(rec, System.currentTimeMillis() + (totMin * 60000.0).toLong(), factor)
-            })
-        } else {
-            root.addView(button("PARTI") {
+        if (!rapida) {
+            root.addView(button("PARTI (servizio all'ora scelta)") {
                 val picker = tp
                 val c = Calendar.getInstance()
                 if (picker != null) {
@@ -332,28 +341,36 @@ class MainActivity : Activity() {
                 c.set(Calendar.SECOND, 0)
                 c.set(Calendar.MILLISECOND, 0)
                 if (c.timeInMillis <= System.currentTimeMillis() + 60000) c.add(Calendar.DAY_OF_YEAR, 1)
-                startRun(rec, c.timeInMillis, factor)
+                startRun(rec, c.timeInMillis, factor, spin.selectedItemPosition)
             })
         }
+        root.addView(button("PARTI ORA da questo passo") {
+            val from = spin.selectedItemPosition
+            var rest = 0.0
+            for (i in from until d.size) rest += d[i]
+            startRun(rec, System.currentTimeMillis() + (rest * 60000.0).toLong(), factor, from)
+        })
         root.addView(button("Indietro") { showList() })
         scroll.scrollTo(0, 0)
     }
 
-    private fun startRun(rec: JSONObject, serve: Long, factor: Double) {
+    private fun startRun(rec: JSONObject, serve: Long, factor: Double, from: Int) {
         val d = Engine.durs(rec)
         val n = d.size
-        val total = (d.sum() * 60000.0).toLong()
-        val start = serve - total
+        var rest = 0.0
+        for (i in from until n) rest += d[i]
+        val start = serve - (rest * 60000.0).toLong()
         val t0 = JSONArray()
         val dn = JSONArray()
         val ext = JSONArray()
         for (i in 0 until n) {
             t0.put(0L)
-            dn.put(false)
+            dn.put(i < from)
             ext.put(0.0)
         }
         val run = JSONObject()
         run.put("id", rec.optString("id"))
+        run.put("from", from)
         run.put("f", factor)
         run.put("serve", serve)
         run.put("start", start)
@@ -380,7 +397,7 @@ class MainActivity : Activity() {
         val title = fasi.getJSONObject(cur).optString("titolo")
         if (t0 > 0L) return "Timer " + mmss(Engine.endMs(run, d, cur) - now) + ": " + title
         val start = run.getLong("start")
-        if (cur == 0 && now < start) return "Si parte tra " + mmss(start - now) + ": prepara la linea"
+        if (cur == run.optInt("from", 0) && now < start) return "Si parte tra " + mmss(start - now) + ": prepara la linea"
         return "ORA: " + title + ". Premi FATTO quando inizi."
     }
 
@@ -451,7 +468,7 @@ class MainActivity : Activity() {
                     c.addView(button("FATTO: ho iniziato") {
                         if (Engine.fatto(this)) showRun()
                     })
-                    if (i == 0 && now < run.getLong("start")) {
+                    if (i == run.optInt("from", 0) && now < run.getLong("start")) {
                         c.addView(button("Rimanda l'inizio di 5 minuti") {
                             Engine.extend(this, 5.0)
                             showRun()

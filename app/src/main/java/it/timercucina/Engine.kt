@@ -142,7 +142,8 @@ object Engine {
         val t0 = run.getJSONArray("t0")
         val ext = run.getJSONArray("ext")
         var cursor = now
-        if (cur == 0 && t0.getLong(0) == 0L) cursor = Math.max(now, run.optLong("start", now))
+        val from = run.optInt("from", 0)
+        if (cur == from && t0.getLong(from) == 0L) cursor = Math.max(now, run.optLong("start", now))
         for (i in 0 until n) {
             if (finished(run, d, i, now)) continue
             val running = t0.getLong(i) > 0L
@@ -169,9 +170,9 @@ object Engine {
     private fun nm(ctx: Context): NotificationManager =
         ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
-    private fun clearPending(ctx: Context, cur: Int) {
+    private fun clearPending(ctx: Context, cur: Int, first: Int) {
         val n = nm(ctx)
-        if (cur == 0) {
+        if (cur == first) {
             Alarms.cancel(ctx, 1)
             Alarms.cancel(ctx, 2)
             n.cancel(1)
@@ -201,7 +202,7 @@ object Engine {
         val f = run.optDouble("f", 1.0)
         val start = run.getLong("start")
         val now = System.currentTimeMillis()
-        val first = rec.getJSONArray("fasi").getJSONObject(0)
+        val first = rec.getJSONArray("fasi").getJSONObject(run.optInt("from", 0))
         val prep = prepMin(rec)
         val pt = start - (prep * 60000.0).toLong()
         if (prep > 0.0 && pt > now) {
@@ -247,7 +248,7 @@ object Engine {
         val t0 = run.getJSONArray("t0")
         val dn = run.getJSONArray("dn")
         if (t0.getLong(cur) > 0L) return false
-        clearPending(ctx, cur)
+        clearPending(ctx, cur, run.optInt("from", 0))
         if (d[cur] <= 0.0) {
             dn.put(cur, true)
             saveRun(ctx, run)
@@ -295,7 +296,7 @@ object Engine {
             scheduleStep(ctx, rec, run, cur)
             return true
         }
-        if (cur == 0) {
+        if (cur == run.optInt("from", 0)) {
             run.put("start", run.getLong("start") + (min * 60000.0).toLong())
             Alarms.cancel(ctx, 1)
             Alarms.cancel(ctx, 2)
