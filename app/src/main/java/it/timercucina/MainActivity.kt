@@ -281,10 +281,10 @@ class MainActivity : Activity() {
         private fun refresh(except: EditText?) {
             busy = true
             val pf = porField
-            if (pf != null && pf !== except) pf.setText(Engine.fmtQ(basePor * factor))
+            if (pf != null && pf !== except) pf.setText(Engine.fmtField(basePor * factor))
             for (i in 0 until fields.size) {
                 val f = fields[i]
-                if (f != null && f !== except) f.setText(Engine.fmtQ(bases[i] * factor))
+                if (f != null && f !== except) f.setText(Engine.fmtField(bases[i] * factor))
             }
             busy = false
         }
@@ -326,7 +326,7 @@ class MainActivity : Activity() {
 
             if (basePor > 0) {
                 box.addView(tv("Quante persone?", 16f, true))
-                val et = numField(Engine.fmtQ(basePor.toDouble()))
+                val et = numField(Engine.fmtField(basePor.toDouble()))
                 porField = et
                 watch(et, basePor.toDouble())
                 box.addView(rowOf(et, labelView("  persone")))
@@ -342,7 +342,7 @@ class MainActivity : Activity() {
                 val cb = CheckBox(this@MainActivity)
                 if (q > 0.0) {
                     val label = (if (u.isNotBlank()) u + " " else "") + nome + (if (nota.isNotBlank()) " (" + nota + ")" else "")
-                    val et = numField(Engine.fmtQ(q))
+                    val et = numField(Engine.fmtField(q))
                     fields.add(et)
                     bases.add(q)
                     watch(et, q)
@@ -467,7 +467,7 @@ class MainActivity : Activity() {
             val cur = Engine.current(line, ds[li], now)
             sb.append(cur).append('|').append(line.getJSONArray("t0")).append('|')
                 .append(line.getJSONArray("ext")).append('|').append(line.getJSONArray("dn")).append('|')
-                .append(line.optLong("start", 0L)).append('|')
+                .append(line.optLong("start", 0L)).append('|').append(now < line.optLong("start", 0L)).append('|')
                 .append(Engine.previewVisible(line, recs[li], ds[li], cur, now)).append(';')
         }
         sb.append(showIng)

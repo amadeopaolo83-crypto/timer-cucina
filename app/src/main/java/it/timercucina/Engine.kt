@@ -41,6 +41,8 @@ object Engine {
         return String.format(Locale.ITALY, "%.2f", r).trimEnd('0')
     }
 
+    fun fmtField(d: Double): String = fmtQ(d).replace(',', '.')
+
     fun scaleText(t: String, factor: Double): String =
         qRe.replace(t) { m ->
             val v = m.groupValues[1].replace(',', '.').toDouble() * factor
@@ -295,6 +297,8 @@ object Engine {
         if (t0.getLong(cur) == 0L) return false
         Alarms.cancel(ctx, warnCode(li, cur))
         Alarms.cancel(ctx, endCode(li, cur))
+        nm(ctx).cancel(warnCode(li, cur))
+        nm(ctx).cancel(endCode(li, cur))
         val tot = ((d[cur] + line.getJSONArray("ext").optDouble(cur, 0.0)) * 60000.0).toLong()
         t0.put(cur, now - tot - 1000L)
         saveRun(ctx, run)
@@ -321,7 +325,7 @@ object Engine {
             scheduleStep(ctx, rec, line, li, cur)
             return true
         }
-        if (cur == line.optInt("from", 0)) {
+        if (cur == line.optInt("from", 0) && now < line.getLong("start")) {
             line.put("start", line.getLong("start") + (min * 60000.0).toLong())
             Alarms.cancel(ctx, prepCode(li))
             Alarms.cancel(ctx, startCode(li))
