@@ -18,6 +18,8 @@ import android.view.View
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
+import android.widget.RadioButton
+import android.widget.RadioGroup
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -39,12 +41,14 @@ class MainActivity : Activity() {
     private var screen = "list"
     private val handler = Handler(Looper.getMainLooper())
 
-    private var countdown: TextView? = null
-    private var servLabel: TextView? = null
-    private var recCache: JSONObject? = null
-    private var dCache: DoubleArray? = null
+    private val countdowns = HashMap<Int, TextView>()
+    private val servLabels = HashMap<Int, TextView>()
+    private var recs: List<JSONObject> = emptyList()
+    private var ds: List<DoubleArray> = emptyList()
     private var lastSig = ""
     private var showIng = false
+    private val sel = LinkedHashSet<String>()
+    private val colors = listOf("#FFE9B0", "#D9F2D0", "#E6DAF7", "#FAD9D5", "#D4EEF2")
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -67,7 +71,7 @@ class MainActivity : Activity() {
         scroll.addView(root)
         setContentView(scroll)
         val r = Engine.loadRun(this)
-        if (r != null && !r.has("t0")) Engine.saveRun(this, null)
+        if (r != null && !r.has("lines")) Engine.saveRun(this, null)
         if (Engine.loadRun(this) != null) showRun() else showList()
     }
 
@@ -177,27 +181,36 @@ class MainActivity : Activity() {
     private fun fmtDur(d: Double): String =
         if (d < 1.0) Math.round(d * 60.0).toString() + " s" else Engine.fmtQ(d) + " min"
 
-    // ---------- schermata 1: elenco ricette ----------
+    // ---------- schermata 1: scelta ricette ----------
 
     private fun showList() {
         screen = "list"
         handler.removeCallbacks(ticker)
         root.removeAllViews()
         root.addView(tv("Timer cucina", 26f, true))
-        root.addView(tv("Scegli una ricetta", 16f))
-        for (r in Store.list(this)) {
-            root.addView(button(r.optString("titolo", "Ricetta")) { showSetup(r) })
+        root.addView(tv("Scegli le ricette (anche più di una)", 16f))
+        val all = Store.list(this)
+        sel.retainAll(all.map { it.optString("id") }.toSet())
+        for (r in all) {
+            val id = r.optString("id")
+            val cb = CheckBox(this)
+            cb.text = r.optString("titolo", "Ricetta")
+            cb.textSize = 18f
+            cb.isChecked = sel.contains(id)
+            cb.setPadding(dp(8), dp(12), dp(8), dp(12))
+            cb.setOnCheckedChangeListener { _, on -> if (on) sel.add(id) else sel.remove(id) }
+            root.addView(cb)
         }
         root.addView(tv(" ", 8f))
+        root.addView(button("Avanti") {
+            val chosen = all.filter { sel.contains(it.optString("id")) }
+            if (chosen.isEmpty()) {
+                Toast.makeText(this, "Spunta almeno una ricetta", Toast.LENGTH_SHORT).show()
+            } else {
+                showSetup(chosen)
+            }
+        })
         root.addView(button("+ Importa ricetta (file .json)") { pick() })
-        root.addView(button("Prova suoneria (tra 10 secondi)") {
-            Alarms.set(this, 9, System.currentTimeMillis() + 10000, "Prova", "La suoneria funziona", "ring", false)
-            Toast.makeText(this, "Tra 10 secondi suona. Puoi anche chiudere l'app.", Toast.LENGTH_LONG).show()
-        })
-        root.addView(button("Prova bip di avviso (tra 5 secondi)") {
-            Alarms.set(this, 8, System.currentTimeMillis() + 5000, "Prova bip", "Il bip funziona", "warn", false)
-            Toast.makeText(this, "Tra 5 secondi fa bip bip.", Toast.LENGTH_LONG).show()
-        })
         scroll.scrollTo(0, 0)
     }
 
@@ -232,23 +245,40 @@ class MainActivity : Activity() {
         showList()
     }
 
-    // ---------- schermata 2: ora, persone e ingredienti ----------
+    // ---------- schermata 2: orari, persone e ingredienti ----------
 
-    private fun showSetup(rec: JSONObject) {
-        screen = "setup"
-        root.removeAllViews()
-        val rapida = rec.optBoolean("rapida", false)
-        root.addView(tv(rec.optString("titolo"), 22f, true))
+    private fun timePicker(): TimePicker {
+        val p = TimePicker(this)
+        p.setIs24HourView(true)
+        p.hour = 19
+        p.minute = 0
+        return p
+    }
 
-        val basePor = rec.optInt("porzioni", 0)
-        val ing = rec.optJSONArray("ingredienti") ?: JSONArray()
+    private fun serveOf(p: TimePicker): Long {
+        val c = Calendar.getInstance()
+        c.set(Calendar.HOUR_OF_DAY, p.hour)
+        c.set(Calendar.MINUTE, p.minute)
+        c.set(Calendar.SECOND, 0)
+        c.set(Calendar.MILLISECOND, 0)
+        if (c.timeInMillis <= System.currentTimeMillis() + 60000) c.add(Calendar.DAY_OF_YEAR, 1)
+        return c.timeInMillis
+    }
+
+    inner class Block(val rec: JSONObject) {
+        val box = LinearLayout(this@MainActivity)
+        val ownBox = LinearLayout(this@MainActivity)
+        val ownPicker: TimePicker
+        val spin = Spinner(this@MainActivity)
+        val d = Engine.durs(rec)
         var factor = 1.0
-        var busy = false
-        val fields = ArrayList<EditText?>()
-        val bases = ArrayList<Double>()
-        var porField: EditText? = null
+        private var busy = false
+        private val fields = ArrayList<EditText?>()
+        private val bases = ArrayList<Double>()
+        private var porField: EditText? = null
+        private val basePor = rec.optInt("porzioni", 0)
 
-        fun refresh(except: EditText?) {
+        private fun refresh(except: EditText?) {
             busy = true
             val pf = porField
             if (pf != null && pf !== except) pf.setText(Engine.fmtQ(basePor * factor))
@@ -259,7 +289,7 @@ class MainActivity : Activity() {
             busy = false
         }
 
-        fun watch(et: EditText, base: Double) {
+        private fun watch(et: EditText, base: Double) {
             et.addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, a: Int) {}
                 override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
@@ -274,230 +304,362 @@ class MainActivity : Activity() {
             })
         }
 
-        val d = Engine.durs(rec)
-        val totMin = d.sum()
+        init {
+            box.orientation = LinearLayout.VERTICAL
+            box.addView(tv(rec.optString("titolo"), 22f, true))
+            val fasi = rec.getJSONArray("fasi")
+            val names = ArrayList<String>()
+            for (i in 0 until fasi.length()) {
+                names.add((i + 1).toString() + ". " + fasi.getJSONObject(i).optString("titolo") + " (" + fmtDur(d[i]) + ")")
+            }
+            spin.adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, names)
+            box.addView(tv("Da quale passo parti? (i passi prima si considerano già fatti)", 16f, true))
+            box.addView(spin)
 
-        val fasiAll = rec.getJSONArray("fasi")
-        val names = ArrayList<String>()
-        for (i in 0 until fasiAll.length()) {
-            names.add((i + 1).toString() + ". " + fasiAll.getJSONObject(i).optString("titolo") + " (" + fmtDur(d[i]) + ")")
-        }
-        val spin = Spinner(this)
-        spin.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_dropdown_item, names)
-        root.addView(tv("Da quale passo parti? (i passi prima si considerano già fatti)", 18f, true))
-        root.addView(spin)
+            ownBox.orientation = LinearLayout.VERTICAL
+            ownBox.addView(tv("A che ora in tavola: " + Engine.nome(rec), 16f, true))
+            ownPicker = timePicker()
+            ownBox.addView(ownPicker)
+            ownBox.visibility = View.GONE
+            box.addView(ownBox)
+            box.addView(tv("Durata totale circa " + fmtDur(d.sum()) + ". Avviso 'prepara la linea' " + Engine.fmtQ(Engine.prepMin(rec)) + " min prima.", 13f, false, Color.GRAY))
 
-        var tp: TimePicker? = null
-        if (!rapida) {
-            root.addView(tv("A che ora vuoi servire in tavola?", 18f, true))
-            val p = TimePicker(this)
-            p.setIs24HourView(true)
-            p.hour = 19
-            p.minute = 0
-            root.addView(p)
-            tp = p
-            root.addView(tv("Durata totale circa " + fmtDur(totMin) + ". L'avviso per preparare la linea arriva " + Engine.fmtQ(Engine.prepMin(rec)) + " minuti prima dell'inizio.", 14f, false, Color.GRAY))
-        }
-
-        if (basePor > 0) {
-            root.addView(tv("Quante persone? (cambiando il numero, gli ingredienti si adattano)", 18f, true))
-            val et = numField(Engine.fmtQ(basePor.toDouble()))
-            porField = et
-            watch(et, basePor.toDouble())
-            root.addView(rowOf(et, labelView("  persone")))
-        }
-
-        root.addView(tv("Ingredienti: puoi cambiare una quantità e il resto si adatta. Spunta quelli pronti.", 18f, true))
-        for (i in 0 until ing.length()) {
-            val o = ing.getJSONObject(i)
-            val q = o.optDouble("qta", 0.0)
-            val u = o.optString("unita", "")
-            val nota = o.optString("nota", "")
-            val nome = o.optString("nome", "")
-            val cb = CheckBox(this)
-            if (q > 0.0) {
-                val label = (if (u.isNotBlank()) u + " " else "") + nome + (if (nota.isNotBlank()) " (" + nota + ")" else "")
-                val et = numField(Engine.fmtQ(q))
-                fields.add(et)
-                bases.add(q)
-                watch(et, q)
-                root.addView(rowOf(cb, et, labelView(" " + label)))
-            } else {
-                fields.add(null)
-                bases.add(0.0)
-                root.addView(rowOf(cb, labelView("q.b. " + nome)))
+            if (basePor > 0) {
+                box.addView(tv("Quante persone?", 16f, true))
+                val et = numField(Engine.fmtQ(basePor.toDouble()))
+                porField = et
+                watch(et, basePor.toDouble())
+                box.addView(rowOf(et, labelView("  persone")))
+            }
+            box.addView(tv("Ingredienti (cambia una quantità e il resto si adatta)", 16f, true))
+            val ing = rec.optJSONArray("ingredienti") ?: JSONArray()
+            for (i in 0 until ing.length()) {
+                val o = ing.getJSONObject(i)
+                val q = o.optDouble("qta", 0.0)
+                val u = o.optString("unita", "")
+                val nota = o.optString("nota", "")
+                val nome = o.optString("nome", "")
+                val cb = CheckBox(this@MainActivity)
+                if (q > 0.0) {
+                    val label = (if (u.isNotBlank()) u + " " else "") + nome + (if (nota.isNotBlank()) " (" + nota + ")" else "")
+                    val et = numField(Engine.fmtQ(q))
+                    fields.add(et)
+                    bases.add(q)
+                    watch(et, q)
+                    box.addView(rowOf(cb, et, labelView(" " + label)))
+                } else {
+                    fields.add(null)
+                    bases.add(0.0)
+                    box.addView(rowOf(cb, labelView("q.b. " + nome)))
+                }
             }
         }
 
-        root.addView(tv(" ", 8f))
-        if (!rapida) {
-            root.addView(button("PARTI (servizio all'ora scelta)") {
-                val picker = tp
-                val c = Calendar.getInstance()
-                if (picker != null) {
-                    c.set(Calendar.HOUR_OF_DAY, picker.hour)
-                    c.set(Calendar.MINUTE, picker.minute)
-                }
-                c.set(Calendar.SECOND, 0)
-                c.set(Calendar.MILLISECOND, 0)
-                if (c.timeInMillis <= System.currentTimeMillis() + 60000) c.add(Calendar.DAY_OF_YEAR, 1)
-                startRun(rec, c.timeInMillis, factor, spin.selectedItemPosition)
-            })
+        fun rest(): Double {
+            var r = 0.0
+            for (i in spin.selectedItemPosition until d.size) r += d[i]
+            return r
         }
-        root.addView(button("PARTI ORA da questo passo") {
+
+        fun makeLine(serve: Long): JSONObject {
             val from = spin.selectedItemPosition
-            var rest = 0.0
-            for (i in from until d.size) rest += d[i]
-            startRun(rec, System.currentTimeMillis() + (rest * 60000.0).toLong(), factor, from)
+            val n = d.size
+            val start = serve - (rest() * 60000.0).toLong()
+            val t0 = JSONArray()
+            val dn = JSONArray()
+            val ext = JSONArray()
+            for (i in 0 until n) {
+                t0.put(0L)
+                dn.put(i < from)
+                ext.put(0.0)
+            }
+            val line = JSONObject()
+            line.put("id", rec.optString("id"))
+            line.put("from", from)
+            line.put("f", factor)
+            line.put("serve", serve)
+            line.put("start", start)
+            line.put("t0", t0)
+            line.put("dn", dn)
+            line.put("ext", ext)
+            return line
+        }
+    }
+
+    private fun showSetup(list: List<JSONObject>) {
+        screen = "setup"
+        root.removeAllViews()
+        val blocks = list.map { Block(it) }
+        val multi = blocks.size > 1
+        var separate = false
+
+        val commonBox = LinearLayout(this)
+        commonBox.orientation = LinearLayout.VERTICAL
+        commonBox.addView(tv("A che ora vuoi servire in tavola?", 18f, true))
+        val commonPicker = timePicker()
+        commonBox.addView(commonPicker)
+
+        if (multi) {
+            root.addView(tv("Più ricette insieme", 22f, true))
+            val rg = RadioGroup(this)
+            val r1 = RadioButton(this)
+            r1.id = 101
+            r1.text = "Tutte insieme (un'ora di servizio per tutte)"
+            val r2 = RadioButton(this)
+            r2.id = 102
+            r2.text = "Separate (un'ora per ogni ricetta)"
+            rg.addView(r1)
+            rg.addView(r2)
+            rg.check(101)
+            rg.setOnCheckedChangeListener { _, id ->
+                separate = (id == 102)
+                commonBox.visibility = if (separate) View.GONE else View.VISIBLE
+                for (b in blocks) b.ownBox.visibility = if (separate) View.VISIBLE else View.GONE
+            }
+            root.addView(rg)
+        }
+        root.addView(commonBox)
+        for (b in blocks) {
+            val sep = View(this)
+            sep.setBackgroundColor(Color.parseColor("#CCCCCC"))
+            sep.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(2))
+            root.addView(sep)
+            root.addView(b.box)
+        }
+
+        root.addView(tv(" ", 8f))
+        root.addView(button("PARTI (servizio all'ora scelta)") {
+            val common = serveOf(commonPicker)
+            startAll(blocks) { b -> if (separate) serveOf(b.ownPicker) else common }
+        })
+        root.addView(button("PARTI ORA da questo passo") {
+            val now = System.currentTimeMillis()
+            startAll(blocks) { b -> now + (b.rest() * 60000.0).toLong() }
         })
         root.addView(button("Indietro") { showList() })
         scroll.scrollTo(0, 0)
     }
 
-    private fun startRun(rec: JSONObject, serve: Long, factor: Double, from: Int) {
-        val d = Engine.durs(rec)
-        val n = d.size
-        var rest = 0.0
-        for (i in from until n) rest += d[i]
-        val start = serve - (rest * 60000.0).toLong()
-        val t0 = JSONArray()
-        val dn = JSONArray()
-        val ext = JSONArray()
-        for (i in 0 until n) {
-            t0.put(0L)
-            dn.put(i < from)
-            ext.put(0.0)
-        }
+    private fun startAll(blocks: List<Block>, serveFor: (Block) -> Long) {
+        val lines = JSONArray()
+        for (b in blocks) lines.put(b.makeLine(serveFor(b)))
         val run = JSONObject()
-        run.put("id", rec.optString("id"))
-        run.put("from", from)
-        run.put("f", factor)
-        run.put("serve", serve)
-        run.put("start", start)
-        run.put("t0", t0)
-        run.put("dn", dn)
-        run.put("ext", ext)
+        run.put("v", 2)
+        run.put("lines", lines)
         Engine.saveRun(this, run)
-        Engine.scheduleStart(this, rec, run)
-        if (start < System.currentTimeMillis() - 60000L) {
-            Toast.makeText(this, "L'inizio previsto è già passato: puoi partire quando vuoi.", Toast.LENGTH_LONG).show()
+        var late = false
+        for (li in 0 until blocks.size) {
+            val line = lines.getJSONObject(li)
+            Engine.scheduleStart(this, blocks[li].rec, line, li)
+            if (line.getLong("start") < System.currentTimeMillis() - 60000L) late = true
         }
+        if (late) Toast.makeText(this, "L'inizio previsto di una ricetta è già passato: puoi partire quando vuoi.", Toast.LENGTH_LONG).show()
         showRun()
     }
 
     // ---------- schermata 3: preparazione in corso ----------
 
-    private fun sigOf(run: JSONObject, rec: JSONObject, d: DoubleArray, cur: Int, now: Long): String =
-        cur.toString() + "|" + run.getJSONArray("t0") + "|" + run.getJSONArray("ext") + "|" +
-            run.getJSONArray("dn") + "|" + run.optLong("start", 0L) + "|" +
-            Engine.previewVisible(run, rec, d, cur, now) + "|" + showIng
+    private fun sigOf(run: JSONObject, now: Long): String {
+        val sb = StringBuilder()
+        val lines = run.getJSONArray("lines")
+        for (li in 0 until lines.length()) {
+            val line = lines.getJSONObject(li)
+            val cur = Engine.current(line, ds[li], now)
+            sb.append(cur).append('|').append(line.getJSONArray("t0")).append('|')
+                .append(line.getJSONArray("ext")).append('|').append(line.getJSONArray("dn")).append('|')
+                .append(line.optLong("start", 0L)).append('|')
+                .append(Engine.previewVisible(line, recs[li], ds[li], cur, now)).append(';')
+        }
+        sb.append(showIng)
+        return sb.toString()
+    }
 
-    private fun countdownText(run: JSONObject, d: DoubleArray, cur: Int, now: Long, fasi: JSONArray): String {
-        val t0 = run.getJSONArray("t0").getLong(cur)
+    private fun countdownText(line: JSONObject, d: DoubleArray, cur: Int, now: Long, fasi: JSONArray): String {
+        val t0 = line.getJSONArray("t0").getLong(cur)
         val title = fasi.getJSONObject(cur).optString("titolo")
-        if (t0 > 0L) return "Timer " + mmss(Engine.endMs(run, d, cur) - now) + ": " + title
-        val start = run.getLong("start")
-        if (cur == run.optInt("from", 0) && now < start) return "Si parte tra " + mmss(start - now) + ": prepara la linea"
+        if (t0 > 0L) return "Timer " + mmss(Engine.endMs(line, d, cur) - now) + ": " + title
+        val start = line.getLong("start")
+        if (cur == line.optInt("from", 0) && now < start) return "Si parte tra " + mmss(start - now) + ": prepara la linea"
         return "ORA: " + title + ". Premi FATTO quando inizi."
+    }
+
+    private fun loadAll(run: JSONObject): Boolean {
+        val lines = run.getJSONArray("lines")
+        val rl = ArrayList<JSONObject>()
+        val dl = ArrayList<DoubleArray>()
+        for (li in 0 until lines.length()) {
+            val rec = Engine.recipe(this, lines.getJSONObject(li)) ?: return false
+            rl.add(rec)
+            dl.add(Engine.durs(rec))
+        }
+        recs = rl
+        ds = dl
+        return lines.length() > 0
     }
 
     private fun showRun() {
         val run = Engine.loadRun(this)
-        val rec = if (run != null) Engine.recipe(this, run) else null
-        if (run == null || rec == null || !run.has("t0")) {
+        if (run == null || !run.has("lines") || !loadAll(run)) {
+            if (run != null) Engine.cancelAll(this, run)
             Engine.saveRun(this, null)
             showList()
             return
         }
-        val d = Engine.durs(rec)
+        val lines = run.getJSONArray("lines")
+        val nl = lines.length()
         val now = System.currentTimeMillis()
-        val cur = Engine.current(run, d, now)
-        if (cur < 0) {
-            finishRun(rec)
+        val curs = IntArray(nl)
+        var allDone = true
+        for (li in 0 until nl) {
+            curs[li] = Engine.current(lines.getJSONObject(li), ds[li], now)
+            if (curs[li] >= 0) allDone = false
+        }
+        if (allDone) {
+            finishRun(run)
             return
         }
-        recCache = rec
-        dCache = d
-        lastSig = sigOf(run, rec, d, cur, now)
+        lastSig = sigOf(run, now)
         screen = "run"
+        countdowns.clear()
+        servLabels.clear()
         root.removeAllViews()
+        root.addView(tv("Timer cucina", 24f, true))
 
-        val factor = run.optDouble("f", 1.0)
-        val fasi = rec.getJSONArray("fasi")
-        val n = fasi.length()
-        val t0 = run.getJSONArray("t0")
-        val plan = Engine.plan(run, d, now, cur)
-        val starts = plan.first
-        val ends = plan.second
-
-        root.addView(tv(rec.optString("titolo"), 22f, true))
-        val por = rec.optInt("porzioni", 0)
-        if (por > 0) root.addView(tv("Per " + Engine.fmtQ(por * factor) + " persone", 16f))
-        val sl = tv("Servizio previsto: " + dayLabel(ends[n - 1]) + " ore " + hm(ends[n - 1]), 16f)
-        servLabel = sl
-        root.addView(sl)
-        val cd = tv(countdownText(run, d, cur, now, fasi), 18f, true, Color.parseColor("#B00020"))
-        countdown = cd
-        root.addView(cd)
+        val plans = ArrayList<Pair<LongArray, LongArray>?>()
+        for (li in 0 until nl) {
+            val line = lines.getJSONObject(li)
+            val rec = recs[li]
+            val factor = line.optDouble("f", 1.0)
+            val n = ds[li].size
+            val color = Color.parseColor(colors[li % colors.size])
+            val head = card(color)
+            val por = rec.optInt("porzioni", 0)
+            head.addView(tv(rec.optString("titolo") + (if (por > 0) " – " + Engine.fmtQ(por * factor) + " persone" else ""), 17f, true))
+            if (curs[li] >= 0) {
+                val pl = Engine.plan(line, ds[li], now, curs[li])
+                plans.add(pl)
+                val sl = tv("Servizio previsto: " + dayLabel(pl.second[n - 1]) + " ore " + hm(pl.second[n - 1]), 15f)
+                servLabels[li] = sl
+                head.addView(sl)
+            } else {
+                plans.add(null)
+                head.addView(tv("Finita ✔", 15f))
+            }
+            root.addView(head)
+        }
 
         root.addView(button(if (showIng) "Nascondi ingredienti" else "Mostra ingredienti") {
             showIng = !showIng
             showRun()
         })
         if (showIng) {
-            val c = card(Color.parseColor("#F4F4F4"))
-            for (line in Engine.ingLines(rec, factor)) c.addView(tv(line, 15f))
+            for (li in 0 until nl) {
+                val c = card(Color.parseColor("#F4F4F4"))
+                c.addView(tv(Engine.nome(recs[li]), 16f, true))
+                for (l in Engine.ingLines(recs[li], lines.getJSONObject(li).optDouble("f", 1.0))) c.addView(tv(l, 15f))
+                root.addView(c)
+            }
+        }
+
+        root.addView(tv("Da fare adesso", 20f, true))
+        for (li in 0 until nl) {
+            val cur = curs[li]
+            if (cur < 0) continue
+            val line = lines.getJSONObject(li)
+            val rec = recs[li]
+            val d = ds[li]
+            val fasi = rec.getJSONArray("fasi")
+            val factor = line.optDouble("f", 1.0)
+            val f = fasi.getJSONObject(cur)
+            val pl = plans[li]!!
+            val running = line.getJSONArray("t0").getLong(cur) > 0L
+            val color = Color.parseColor(colors[li % colors.size])
+            val c = card(color)
+            c.addView(tv("[" + Engine.nome(rec) + "]", 14f, true, Color.parseColor("#555555")))
+            c.addView(tv(hm(pl.first[cur]) + "  " + f.optString("titolo") + (if (running) "  (in corso)" else ""), 18f, true))
+            val cd = tv(countdownText(line, d, cur, now, fasi), 17f, true, Color.parseColor("#B00020"))
+            countdowns[li] = cd
+            c.addView(cd)
+            c.addView(tv(Engine.scaleText(f.optString("testo"), factor), 15f))
+            if (!running) {
+                c.addView(button("FATTO: ho iniziato") {
+                    if (Engine.fatto(this, li)) showRun()
+                })
+                if (cur == line.optInt("from", 0) && now < line.getLong("start")) {
+                    c.addView(button("Rimanda l'inizio di 5 minuti") {
+                        Engine.extend(this, li, 5.0)
+                        showRun()
+                    })
+                }
+            } else {
+                c.addView(button("+5 minuti al timer") {
+                    Engine.extend(this, li, 5.0)
+                    showRun()
+                })
+                c.addView(button("Avanti (salta il timer)") {
+                    AlertDialog.Builder(this)
+                        .setMessage("Saltare il timer di " + Engine.nome(rec) + " e passare al prossimo passo?")
+                        .setPositiveButton("Sì") { _, _ ->
+                            Engine.skip(this, li)
+                            showRun()
+                        }
+                        .setNegativeButton("No", null)
+                        .show()
+                })
+            }
             root.addView(c)
         }
 
-        val preview = Engine.previewVisible(run, rec, d, cur, now)
-        for (i in 0 until n) {
-            val f = fasi.getJSONObject(i)
-            val titolo = f.optString("titolo")
-            if (Engine.finished(run, d, i, now)) {
-                root.addView(tv("✔  " + titolo, 16f, false, Color.GRAY))
-                continue
+        // anteprima del passo successivo (poco prima della fine del timer)
+        val shownNext = HashSet<String>()
+        for (li in 0 until nl) {
+            val cur = curs[li]
+            if (cur < 0) continue
+            val line = lines.getJSONObject(li)
+            if (!Engine.previewVisible(line, recs[li], ds[li], cur, now)) continue
+            val f = recs[li].getJSONArray("fasi").getJSONObject(cur + 1)
+            val c = card(Color.parseColor("#DCE9FF"))
+            c.addView(tv("Prossimo [" + Engine.nome(recs[li]) + "]: " + hm(plans[li]!!.first[cur + 1]) + "  " + f.optString("titolo"), 17f, true))
+            c.addView(tv(Engine.scaleText(f.optString("testo"), line.optDouble("f", 1.0)), 15f))
+            root.addView(c)
+            shownNext.add(li.toString() + ":" + (cur + 1))
+        }
+
+        // prossimi passi di tutte le ricette, in ordine di orario
+        class Item(val t: Long, val li: Int, val i: Int)
+        val items = ArrayList<Item>()
+        for (li in 0 until nl) {
+            val cur = curs[li]
+            if (cur < 0) continue
+            val line = lines.getJSONObject(li)
+            for (i in cur + 1 until ds[li].size) {
+                if (Engine.finished(line, ds[li], i, now)) continue
+                if (shownNext.contains(li.toString() + ":" + i)) continue
+                items.add(Item(plans[li]!!.first[i], li, i))
             }
-            val running = t0.getLong(i) > 0L
-            if (i == cur) {
-                val c = card(Color.parseColor("#FFE9B0"))
-                val head = hm(starts[i]) + "  " + titolo + (if (running) "  (in corso)" else "")
-                c.addView(tv(head, 18f, true))
-                c.addView(tv(Engine.scaleText(f.optString("testo"), factor), 15f))
-                if (!running) {
-                    c.addView(button("FATTO: ho iniziato") {
-                        if (Engine.fatto(this)) showRun()
-                    })
-                    if (i == run.optInt("from", 0) && now < run.getLong("start")) {
-                        c.addView(button("Rimanda l'inizio di 5 minuti") {
-                            Engine.extend(this, 5.0)
-                            showRun()
-                        })
+        }
+        items.sortBy { it.t }
+        if (items.isNotEmpty()) {
+            root.addView(tv("Prossimi", 18f, true))
+            for (x in items) {
+                val f = recs[x.li].getJSONArray("fasi").getJSONObject(x.i)
+                root.addView(tv("    " + hm(x.t) + "  [" + Engine.nome(recs[x.li]) + "] " + f.optString("titolo") + "  (" + fmtDur(ds[x.li][x.i]) + ")", 15f, false, Color.parseColor("#666666")))
+            }
+        }
+
+        // passi gia' fatti: solo il titolo
+        var anyDone = false
+        for (li in 0 until nl) {
+            val line = lines.getJSONObject(li)
+            val fasi = recs[li].getJSONArray("fasi")
+            for (i in 0 until fasi.length()) {
+                if (i >= line.optInt("from", 0) && Engine.finished(line, ds[li], i, now)) {
+                    if (!anyDone) {
+                        root.addView(tv("Già fatti", 18f, true))
+                        anyDone = true
                     }
-                } else {
-                    c.addView(button("+5 minuti al timer") {
-                        Engine.extend(this, 5.0)
-                        showRun()
-                    })
-                    c.addView(button("Avanti (salta il timer)") {
-                        AlertDialog.Builder(this)
-                            .setMessage("Saltare il timer e passare al prossimo passo?")
-                            .setPositiveButton("Sì") { _, _ ->
-                                Engine.skip(this)
-                                showRun()
-                            }
-                            .setNegativeButton("No", null)
-                            .show()
-                    })
+                    root.addView(tv("✔  [" + Engine.nome(recs[li]) + "] " + fasi.getJSONObject(i).optString("titolo"), 15f, false, Color.GRAY))
                 }
-                root.addView(c)
-            } else if (preview && i == cur + 1) {
-                val c = card(Color.parseColor("#DCE9FF"))
-                c.addView(tv("Prossimo: " + hm(starts[i]) + "  " + titolo, 18f, true))
-                c.addView(tv(Engine.scaleText(f.optString("testo"), factor), 15f))
-                root.addView(c)
-            } else {
-                root.addView(tv("    " + hm(starts[i]) + "  " + titolo + "  (" + fmtDur(d[i]) + ")", 15f, false, Color.parseColor("#666666")))
             }
         }
 
@@ -520,31 +682,34 @@ class MainActivity : Activity() {
     private fun onTick() {
         if (screen != "run") return
         val run = Engine.loadRun(this)
-        val rec = recCache
-        val d = dCache
-        if (run == null || rec == null || d == null || !run.has("t0")) {
+        if (run == null || !run.has("lines") || run.getJSONArray("lines").length() != recs.size) {
             showRun()
             return
         }
         val now = System.currentTimeMillis()
-        val cur = Engine.current(run, d, now)
-        if (cur < 0) {
+        val lines = run.getJSONArray("lines")
+        var allDone = true
+        for (li in 0 until lines.length()) {
+            if (Engine.current(lines.getJSONObject(li), ds[li], now) >= 0) allDone = false
+        }
+        if (allDone || sigOf(run, now) != lastSig) {
             showRun()
             return
         }
-        if (sigOf(run, rec, d, cur, now) != lastSig) {
-            showRun()
-            return
+        for (li in 0 until lines.length()) {
+            val line = lines.getJSONObject(li)
+            val cur = Engine.current(line, ds[li], now)
+            if (cur < 0) continue
+            val fasi = recs[li].getJSONArray("fasi")
+            countdowns[li]?.text = countdownText(line, ds[li], cur, now, fasi)
+            val pl = Engine.plan(line, ds[li], now, cur)
+            val last = pl.second[fasi.length() - 1]
+            servLabels[li]?.text = "Servizio previsto: " + dayLabel(last) + " ore " + hm(last)
         }
-        val fasi = rec.getJSONArray("fasi")
-        countdown?.text = countdownText(run, d, cur, now, fasi)
-        val plan = Engine.plan(run, d, now, cur)
-        val last = plan.second[fasi.length() - 1]
-        servLabel?.text = "Servizio previsto: " + dayLabel(last) + " ore " + hm(last)
     }
 
-    private fun finishRun(rec: JSONObject) {
-        Engine.cancelAll(this, rec.getJSONArray("fasi").length())
+    private fun finishRun(run: JSONObject) {
+        Engine.cancelAll(this, run)
         Engine.saveRun(this, null)
         Toast.makeText(this, "Finito! Buon appetito!", Toast.LENGTH_LONG).show()
         showList()
@@ -552,9 +717,7 @@ class MainActivity : Activity() {
 
     private fun cancelRun() {
         val run = Engine.loadRun(this)
-        val rec = if (run != null) Engine.recipe(this, run) else null
-        val n = if (rec != null) rec.getJSONArray("fasi").length() else 90
-        Engine.cancelAll(this, n)
+        if (run != null) Engine.cancelAll(this, run)
         Engine.saveRun(this, null)
         showList()
     }

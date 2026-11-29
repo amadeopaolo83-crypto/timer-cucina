@@ -17,13 +17,16 @@ import org.json.JSONObject
 import java.util.Locale
 
 /*
- * Stato della preparazione (salvato in "run"):
- *  id, f (fattore persone), serve, start (inizio previsto del primo passo),
- *  t0[i]  = istante in cui hai premuto FATTO sul passo i (0 = non ancora)
- *  dn[i]  = passo chiuso a mano (per i passi senza timer)
- *  ext[i] = minuti extra aggiunti al timer del passo i
+ * Stato della preparazione (preferenza "run"):
+ *   { "v": 2, "lines": [ linea0, linea1, ... ] }
+ * Ogni linea e' una ricetta in preparazione:
+ *   id, f (fattore persone), from (primo passo), serve, start (inizio previsto),
+ *   t0[i]  = istante in cui hai premuto FATTO sul passo i (0 = non ancora)
+ *   dn[i]  = passo chiuso a mano (passi senza timer, o passi saltati prima di partire)
+ *   ext[i] = minuti extra aggiunti al timer del passo i
  * Un passo con timer e' finito quando t0 + durata e' passato: lo stato si ricava
  * dagli orari, quindi funziona anche con l'app chiusa.
+ * Codici di allarme/notifica: linea*1000 + (1 prep, 2 inizio, 200+i avviso, 300+i fine).
  */
 object Engine {
     const val ACTION_FATTO = "it.timercucina.FATTO"
@@ -79,8 +82,15 @@ object Engine {
         e.apply()
     }
 
-    fun recipe(ctx: Context, run: JSONObject): JSONObject? =
-        Store.list(ctx).firstOrNull { it.optString("id") == run.optString("id") }
+    fun line(run: JSONObject, li: Int): JSONObject = run.getJSONArray("lines").getJSONObject(li)
+
+    fun recipe(ctx: Context, line: JSONObject): JSONObject? =
+        Store.list(ctx).firstOrNull { it.optString("id") == line.optString("id") }
+
+    fun nome(rec: JSONObject): String {
+        val n = rec.optString("nome_breve", "")
+        return if (n.isNotBlank()) n else rec.optString("titolo", "Ricetta")
+    }
 
     // durata in minuti di ogni passo (timer che parte con FATTO)
     fun durs(rec: JSONObject): DoubleArray {
@@ -111,44 +121,46 @@ object Engine {
 
     fun prepMin(rec: JSONObject): Double = rec.optDouble("preparazione_min", 30.0)
 
-    fun warnCode(i: Int) = 200 + i
-    fun endCode(i: Int) = 300 + i
+    fun prepCode(li: Int) = li * 1000 + 1
+    fun startCode(li: Int) = li * 1000 + 2
+    fun warnCode(li: Int, i: Int) = li * 1000 + 200 + i
+    fun endCode(li: Int, i: Int) = li * 1000 + 300 + i
 
-    fun endMs(run: JSONObject, d: DoubleArray, i: Int): Long {
-        val t0 = run.getJSONArray("t0").getLong(i)
-        val ext = run.getJSONArray("ext").optDouble(i, 0.0)
+    fun endMs(line: JSONObject, d: DoubleArray, i: Int): Long {
+        val t0 = line.getJSONArray("t0").getLong(i)
+        val ext = line.getJSONArray("ext").optDouble(i, 0.0)
         return t0 + ((d[i] + ext) * 60000.0).toLong()
     }
 
-    fun finished(run: JSONObject, d: DoubleArray, i: Int, now: Long): Boolean {
-        if (run.getJSONArray("dn").getBoolean(i)) return true
-        val t0 = run.getJSONArray("t0").getLong(i)
-        return t0 > 0L && now >= endMs(run, d, i)
+    fun finished(line: JSONObject, d: DoubleArray, i: Int, now: Long): Boolean {
+        if (line.getJSONArray("dn").getBoolean(i)) return true
+        val t0 = line.getJSONArray("t0").getLong(i)
+        return t0 > 0L && now >= endMs(line, d, i)
     }
 
-    // primo passo non ancora finito (-1 = tutto finito)
-    fun current(run: JSONObject, d: DoubleArray, now: Long): Int {
+    // primo passo non ancora finito (-1 = linea finita)
+    fun current(line: JSONObject, d: DoubleArray, now: Long): Int {
         for (i in d.indices) {
-            if (!finished(run, d, i, now)) return i
+            if (!finished(line, d, i, now)) return i
         }
         return -1
     }
 
     // inizio e fine previsti di ogni passo non finito
-    fun plan(run: JSONObject, d: DoubleArray, now: Long, cur: Int): Pair<LongArray, LongArray> {
+    fun plan(line: JSONObject, d: DoubleArray, now: Long, cur: Int): Pair<LongArray, LongArray> {
         val n = d.size
         val starts = LongArray(n)
         val ends = LongArray(n)
-        val t0 = run.getJSONArray("t0")
-        val ext = run.getJSONArray("ext")
+        val t0 = line.getJSONArray("t0")
+        val ext = line.getJSONArray("ext")
         var cursor = now
-        val from = run.optInt("from", 0)
-        if (cur == from && t0.getLong(from) == 0L) cursor = Math.max(now, run.optLong("start", now))
+        val from = line.optInt("from", 0)
+        if (cur == from && t0.getLong(from) == 0L) cursor = Math.max(now, line.optLong("start", now))
         for (i in 0 until n) {
-            if (finished(run, d, i, now)) continue
+            if (finished(line, d, i, now)) continue
             val running = t0.getLong(i) > 0L
             val s = if (running) t0.getLong(i) else cursor
-            val e = if (running) endMs(run, d, i) else s + ((d[i] + ext.optDouble(i, 0.0)) * 60000.0).toLong()
+            val e = if (running) endMs(line, d, i) else s + ((d[i] + ext.optDouble(i, 0.0)) * 60000.0).toLong()
             starts[i] = s
             ends[i] = e
             cursor = e
@@ -157,12 +169,12 @@ object Engine {
     }
 
     // il passo successivo si mostra con la descrizione poco prima della fine del timer
-    fun previewVisible(run: JSONObject, rec: JSONObject, d: DoubleArray, cur: Int, now: Long): Boolean {
+    fun previewVisible(line: JSONObject, rec: JSONObject, d: DoubleArray, cur: Int, now: Long): Boolean {
         if (cur < 0 || cur + 1 >= d.size) return false
-        if (run.getJSONArray("t0").getLong(cur) == 0L) return false
+        if (line.getJSONArray("t0").getLong(cur) == 0L) return false
         val w = warnSec(rec, cur, d[cur])
         val sec = if (w > 0) w else 15
-        return endMs(run, d, cur) - now <= sec * 1000L
+        return endMs(line, d, cur) - now <= sec * 1000L
     }
 
     // ---------- azioni ----------
@@ -170,138 +182,151 @@ object Engine {
     private fun nm(ctx: Context): NotificationManager =
         ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
-    private fun clearPending(ctx: Context, cur: Int, first: Int) {
+    private fun clearPending(ctx: Context, li: Int, cur: Int, first: Int) {
         val n = nm(ctx)
         if (cur == first) {
-            Alarms.cancel(ctx, 1)
-            Alarms.cancel(ctx, 2)
-            n.cancel(1)
-            n.cancel(2)
+            Alarms.cancel(ctx, prepCode(li))
+            Alarms.cancel(ctx, startCode(li))
+            n.cancel(prepCode(li))
+            n.cancel(startCode(li))
         } else {
-            n.cancel(endCode(cur - 1))
-            n.cancel(warnCode(cur - 1))
+            n.cancel(endCode(li, cur - 1))
+            n.cancel(warnCode(li, cur - 1))
         }
     }
 
-    fun cancelAll(ctx: Context, count: Int) {
+    fun cancelAll(ctx: Context, run: JSONObject) {
+        if (!run.has("lines")) return
         val n = nm(ctx)
-        Alarms.cancel(ctx, 1)
-        Alarms.cancel(ctx, 2)
-        n.cancel(1)
-        n.cancel(2)
-        for (i in 0 until count) {
-            Alarms.cancel(ctx, warnCode(i))
-            Alarms.cancel(ctx, endCode(i))
-            n.cancel(warnCode(i))
-            n.cancel(endCode(i))
+        val lines = run.getJSONArray("lines")
+        for (li in 0 until lines.length()) {
+            val count = lines.getJSONObject(li).getJSONArray("t0").length()
+            Alarms.cancel(ctx, prepCode(li))
+            Alarms.cancel(ctx, startCode(li))
+            n.cancel(prepCode(li))
+            n.cancel(startCode(li))
+            for (i in 0 until count) {
+                Alarms.cancel(ctx, warnCode(li, i))
+                Alarms.cancel(ctx, endCode(li, i))
+                n.cancel(warnCode(li, i))
+                n.cancel(endCode(li, i))
+            }
         }
     }
 
     // avviso "prepara la linea" e suoneria di inizio del primo passo
-    fun scheduleStart(ctx: Context, rec: JSONObject, run: JSONObject) {
-        val f = run.optDouble("f", 1.0)
-        val start = run.getLong("start")
+    fun scheduleStart(ctx: Context, rec: JSONObject, line: JSONObject, li: Int) {
+        val f = line.optDouble("f", 1.0)
+        val start = line.getLong("start")
         val now = System.currentTimeMillis()
-        val first = rec.getJSONArray("fasi").getJSONObject(run.optInt("from", 0))
+        val first = rec.getJSONArray("fasi").getJSONObject(line.optInt("from", 0))
+        val nome = Engine.nome(rec)
         val prep = prepMin(rec)
         val pt = start - (prep * 60000.0).toLong()
         if (prep > 0.0 && pt > now) {
             val txt = "Prepara la linea. Ingredienti: " + ingLines(rec, f).joinToString(", ")
-            Alarms.set(ctx, 1, pt, "Tra " + fmtQ(prep) + " minuti si parte", txt, "prep", false)
+            Alarms.set(ctx, prepCode(li), pt, "[" + nome + "] Tra " + fmtQ(prep) + " minuti si parte", txt, "prep", false, li)
         }
         if (start > now) {
             val txt = scaleText(first.optString("testo"), f) + " Premi FATTO quando inizi."
-            Alarms.set(ctx, 2, start, "Si parte: " + first.optString("titolo"), txt, "ring", true)
+            Alarms.set(ctx, startCode(li), start, "[" + nome + "] Si parte: " + first.optString("titolo"), txt, "ring", true, li)
         }
     }
 
     // avviso (bip) e suoneria di fine per il passo i, appena premuto FATTO
-    fun scheduleStep(ctx: Context, rec: JSONObject, run: JSONObject, i: Int) {
+    fun scheduleStep(ctx: Context, rec: JSONObject, line: JSONObject, li: Int, i: Int) {
         val d = durs(rec)
         val fasi = rec.getJSONArray("fasi")
-        val f = run.optDouble("f", 1.0)
+        val f = line.optDouble("f", 1.0)
+        val nome = Engine.nome(rec)
         val now = System.currentTimeMillis()
-        val end = endMs(run, d, i)
+        val end = endMs(line, d, i)
         val w = warnSec(rec, i, d[i])
         val nx: JSONObject? = if (i + 1 < fasi.length()) fasi.getJSONObject(i + 1) else null
         if (w > 0 && end - w * 1000L > now) {
             val quando = if (w >= 60) "Tra " + (w / 60) + " min" else "Tra " + w + " secondi"
-            val title = if (nx != null) quando + ": " + nx.optString("titolo") else quando + ": finito"
+            val title = if (nx != null) "[" + nome + "] " + quando + ": " + nx.optString("titolo") else "[" + nome + "] " + quando + ": finito"
             val text = if (nx != null) scaleText(nx.optString("testo"), f) else "Quasi fatto."
-            Alarms.set(ctx, warnCode(i), end - w * 1000L, title, text, "warn", false)
+            Alarms.set(ctx, warnCode(li, i), end - w * 1000L, title, text, "warn", false, li)
         }
         if (end > now) {
-            val title = if (nx != null) "Ora: " + nx.optString("titolo") else "Finito! Buon appetito"
+            val title = if (nx != null) "[" + nome + "] Ora: " + nx.optString("titolo") else "[" + nome + "] Finito! Buon appetito"
             val text = if (nx != null) scaleText(nx.optString("testo"), f) + " Premi FATTO quando inizi." else ""
-            Alarms.set(ctx, endCode(i), end, title, text, "ring", nx != null)
+            Alarms.set(ctx, endCode(li, i), end, title, text, "ring", nx != null, li)
         }
     }
 
-    // FATTO: il passo corrente e' iniziato, parte il suo timer
-    fun fatto(ctx: Context): Boolean {
+    // FATTO: il passo corrente della linea e' iniziato, parte il suo timer
+    fun fatto(ctx: Context, li: Int): Boolean {
         val run = loadRun(ctx) ?: return false
-        val rec = recipe(ctx, run) ?: return false
+        if (!run.has("lines") || li < 0 || li >= run.getJSONArray("lines").length()) return false
+        val line = line(run, li)
+        val rec = recipe(ctx, line) ?: return false
         val d = durs(rec)
         val now = System.currentTimeMillis()
-        val cur = current(run, d, now)
+        val cur = current(line, d, now)
         if (cur < 0) return false
-        val t0 = run.getJSONArray("t0")
-        val dn = run.getJSONArray("dn")
+        val t0 = line.getJSONArray("t0")
+        val dn = line.getJSONArray("dn")
         if (t0.getLong(cur) > 0L) return false
-        clearPending(ctx, cur, run.optInt("from", 0))
+        clearPending(ctx, li, cur, line.optInt("from", 0))
         if (d[cur] <= 0.0) {
             dn.put(cur, true)
             saveRun(ctx, run)
         } else {
             t0.put(cur, now)
             saveRun(ctx, run)
-            scheduleStep(ctx, rec, run, cur)
+            scheduleStep(ctx, rec, line, li, cur)
         }
         return true
     }
 
     // salta il timer in corso
-    fun skip(ctx: Context): Boolean {
+    fun skip(ctx: Context, li: Int): Boolean {
         val run = loadRun(ctx) ?: return false
-        val rec = recipe(ctx, run) ?: return false
+        if (!run.has("lines") || li < 0 || li >= run.getJSONArray("lines").length()) return false
+        val line = line(run, li)
+        val rec = recipe(ctx, line) ?: return false
         val d = durs(rec)
         val now = System.currentTimeMillis()
-        val cur = current(run, d, now)
+        val cur = current(line, d, now)
         if (cur < 0) return false
-        val t0 = run.getJSONArray("t0")
+        val t0 = line.getJSONArray("t0")
         if (t0.getLong(cur) == 0L) return false
-        Alarms.cancel(ctx, warnCode(cur))
-        Alarms.cancel(ctx, endCode(cur))
-        val tot = ((d[cur] + run.getJSONArray("ext").optDouble(cur, 0.0)) * 60000.0).toLong()
+        Alarms.cancel(ctx, warnCode(li, cur))
+        Alarms.cancel(ctx, endCode(li, cur))
+        val tot = ((d[cur] + line.getJSONArray("ext").optDouble(cur, 0.0)) * 60000.0).toLong()
         t0.put(cur, now - tot - 1000L)
         saveRun(ctx, run)
         return true
     }
 
     // piu' tempo: +min al timer in corso, oppure rimanda l'inizio se non e' ancora partito
-    fun extend(ctx: Context, min: Double): Boolean {
+    fun extend(ctx: Context, li: Int, min: Double): Boolean {
         val run = loadRun(ctx) ?: return false
-        val rec = recipe(ctx, run) ?: return false
+        if (!run.has("lines") || li < 0 || li >= run.getJSONArray("lines").length()) return false
+        val line = line(run, li)
+        val rec = recipe(ctx, line) ?: return false
         val d = durs(rec)
         val now = System.currentTimeMillis()
-        val cur = current(run, d, now)
+        val cur = current(line, d, now)
         if (cur < 0) return false
-        val t0 = run.getJSONArray("t0")
+        val t0 = line.getJSONArray("t0")
         if (t0.getLong(cur) > 0L) {
-            val ext = run.getJSONArray("ext")
+            val ext = line.getJSONArray("ext")
             ext.put(cur, ext.optDouble(cur, 0.0) + min)
-            Alarms.cancel(ctx, warnCode(cur))
-            Alarms.cancel(ctx, endCode(cur))
+            Alarms.cancel(ctx, warnCode(li, cur))
+            Alarms.cancel(ctx, endCode(li, cur))
             saveRun(ctx, run)
-            scheduleStep(ctx, rec, run, cur)
+            scheduleStep(ctx, rec, line, li, cur)
             return true
         }
-        if (cur == run.optInt("from", 0)) {
-            run.put("start", run.getLong("start") + (min * 60000.0).toLong())
-            Alarms.cancel(ctx, 1)
-            Alarms.cancel(ctx, 2)
+        if (cur == line.optInt("from", 0)) {
+            line.put("start", line.getLong("start") + (min * 60000.0).toLong())
+            Alarms.cancel(ctx, prepCode(li))
+            Alarms.cancel(ctx, startCode(li))
             saveRun(ctx, run)
-            scheduleStart(ctx, rec, run)
+            scheduleStart(ctx, rec, line, li)
             return true
         }
         return false
@@ -309,19 +334,20 @@ object Engine {
 }
 
 object Alarms {
-    private fun pi(ctx: Context, code: Int, title: String, text: String, kind: String, act: Boolean): PendingIntent {
+    private fun pi(ctx: Context, code: Int, title: String, text: String, kind: String, act: Boolean, li: Int): PendingIntent {
         val i = Intent(ctx, AlarmReceiver::class.java)
         i.putExtra("code", code)
         i.putExtra("title", title)
         i.putExtra("text", text)
         i.putExtra("kind", kind)
         i.putExtra("act", act)
+        i.putExtra("li", li)
         return PendingIntent.getBroadcast(ctx, code, i, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
     }
 
-    fun set(ctx: Context, code: Int, whenMs: Long, title: String, text: String, kind: String, act: Boolean) {
+    fun set(ctx: Context, code: Int, whenMs: Long, title: String, text: String, kind: String, act: Boolean, li: Int) {
         val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val p = pi(ctx, code, title, text, kind, act)
+        val p = pi(ctx, code, title, text, kind, act, li)
         try {
             val show = PendingIntent.getActivity(ctx, 9999, Intent(ctx, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
             am.setAlarmClock(AlarmManager.AlarmClockInfo(whenMs, show), p)
@@ -338,7 +364,7 @@ object Alarms {
     fun cancel(ctx: Context, code: Int) {
         try {
             val am = ctx.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-            val p = pi(ctx, code, "", "", "ring", false)
+            val p = pi(ctx, code, "", "", "ring", false, 0)
             am.cancel(p)
             p.cancel()
         } catch (e: Exception) {
@@ -350,7 +376,7 @@ class AlarmReceiver : BroadcastReceiver() {
     override fun onReceive(ctx: Context, intent: Intent) {
         if (intent.action == Engine.ACTION_FATTO) {
             try {
-                Engine.fatto(ctx)
+                Engine.fatto(ctx, intent.getIntExtra("li", 0))
                 val n = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
                 n.cancel(intent.getIntExtra("code", 0))
             } catch (e: Exception) {
@@ -360,6 +386,7 @@ class AlarmReceiver : BroadcastReceiver() {
         try {
             Notif.channel(ctx)
             val code = intent.getIntExtra("code", 0)
+            val li = intent.getIntExtra("li", 0)
             val kind = intent.getStringExtra("kind") ?: "ring"
             val act = intent.getBooleanExtra("act", false)
             val title = intent.getStringExtra("title") ?: "Timer cucina"
@@ -383,7 +410,8 @@ class AlarmReceiver : BroadcastReceiver() {
                 val fi = Intent(ctx, AlarmReceiver::class.java)
                 fi.action = Engine.ACTION_FATTO
                 fi.putExtra("code", code)
-                val fp = PendingIntent.getBroadcast(ctx, 7000 + code, fi, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+                fi.putExtra("li", li)
+                val fp = PendingIntent.getBroadcast(ctx, 20000 + code, fi, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
                 b.addAction(android.R.drawable.ic_media_play, "FATTO", fp)
             }
             val n = b.build()

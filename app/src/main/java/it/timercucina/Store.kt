@@ -10,7 +10,7 @@ import java.io.File
 import java.util.Locale
 
 object Store {
-    private val BUNDLED = listOf("ossobuco-risotto.json", "prova-rapida.json")
+    private val BUNDLED = listOf("ossobuco-risotto.json")
 
     fun dir(ctx: Context): File {
         val d = File(ctx.filesDir, "ricette")
@@ -21,6 +21,10 @@ object Store {
     // Le ricette incluse nell'app vengono aggiornate a ogni avvio.
     // Le ricette importate dall'utente non vengono mai toccate.
     fun seed(ctx: Context) {
+        try {
+            File(dir(ctx), "prova-rapida.json").delete()
+        } catch (e: Exception) {
+        }
         for (name in BUNDLED) {
             try {
                 val txt = ctx.assets.open(name).bufferedReader(Charsets.UTF_8).use { it.readText() }

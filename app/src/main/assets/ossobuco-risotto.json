@@ -1,6 +1,7 @@
 {
   "id": "ossobuco-risotto",
   "titolo": "Ossibuchi alla milanese con risotto allo zafferano",
+  "nome_breve": "Ossobuco",
   "porzioni": 4,
   "ingredienti": [
     {"nome": "Ossibuchi di vitello", "qta": 4, "unita": "pz", "nota": "alti 3-4 cm, circa 350 g l'uno"},
