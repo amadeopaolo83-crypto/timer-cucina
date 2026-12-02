@@ -71,13 +71,20 @@ class MainActivity : Activity() {
         scroll.addView(root)
         setContentView(scroll)
         val r = Engine.loadRun(this)
-        if (r != null && !r.has("lines")) Engine.saveRun(this, null)
+        if (r != null) {
+            val ok = r.has("lines") && r.getJSONArray("lines").length() > 0 && r.getJSONArray("lines").getJSONObject(0).has("c")
+            if (!ok) {
+                Engine.cancelAll(this, r)
+                Engine.saveRun(this, null)
+            }
+        }
         if (Engine.loadRun(this) != null) showRun() else showList()
     }
 
     override fun onResume() {
         super.onResume()
         if (screen == "run") {
+            (getSystemService(NOTIFICATION_SERVICE) as android.app.NotificationManager).cancelAll()
             lastSig = ""
             tick()
         }
@@ -365,22 +372,17 @@ class MainActivity : Activity() {
             val from = spin.selectedItemPosition
             val n = d.size
             val start = serve - (rest() * 60000.0).toLong()
-            val t0 = JSONArray()
-            val dn = JSONArray()
             val ext = JSONArray()
-            for (i in 0 until n) {
-                t0.put(0L)
-                dn.put(i < from)
-                ext.put(0.0)
-            }
+            for (i in 0 until n) ext.put(0.0)
             val line = JSONObject()
             line.put("id", rec.optString("id"))
             line.put("from", from)
             line.put("f", factor)
             line.put("serve", serve)
             line.put("start", start)
-            line.put("t0", t0)
-            line.put("dn", dn)
+            line.put("c", from)
+            line.put("s", 0L)
+            line.put("pa", 0L)
             line.put("ext", ext)
             return line
         }
@@ -465,22 +467,28 @@ class MainActivity : Activity() {
         for (li in 0 until lines.length()) {
             val line = lines.getJSONObject(li)
             val cur = Engine.current(line, ds[li], now)
-            sb.append(cur).append('|').append(line.getJSONArray("t0")).append('|')
-                .append(line.getJSONArray("ext")).append('|').append(line.getJSONArray("dn")).append('|')
-                .append(line.optLong("start", 0L)).append('|').append(now < line.optLong("start", 0L)).append('|')
-                .append(Engine.previewVisible(line, recs[li], ds[li], cur, now)).append(';')
+            sb.append(cur).append('|').append(line.optLong("s", 0L)).append('|').append(line.optLong("pa", 0L)).append('|')
+                .append(line.getJSONArray("ext")).append('|').append(line.optLong("start", 0L)).append('|')
+                .append(now < line.optLong("start", 0L)).append(';')
         }
         sb.append(showIng)
         return sb.toString()
     }
 
-    private fun countdownText(line: JSONObject, d: DoubleArray, cur: Int, now: Long, fasi: JSONArray): String {
-        val t0 = line.getJSONArray("t0").getLong(cur)
-        val title = fasi.getJSONObject(cur).optString("titolo")
-        if (t0 > 0L) return "Timer " + mmss(Engine.endMs(line, d, cur) - now) + ": " + title
-        val start = line.getLong("start")
-        if (cur == line.optInt("from", 0) && now < start) return "Si parte tra " + mmss(start - now) + ": prepara la linea"
-        return "ORA: " + title + ". Premi FATTO quando inizi."
+    private fun countdownText(line: JSONObject, d: DoubleArray, cur: Int, now: Long): String {
+        val s = line.optLong("s", 0L)
+        val dm = Engine.durMs(line, d, cur)
+        if (s == 0L) {
+            val start = line.getLong("start")
+            return if (now < start) "Si parte tra " + mmss(start - now) + ". Premi PLAY quando sei pronto"
+            else "Premi PLAY per iniziare"
+        }
+        if (Engine.paused(line)) {
+            val pa = line.getLong("pa")
+            return if (dm <= 0L) "IN PAUSA" else "IN PAUSA: restano " + mmss(dm - (pa - s))
+        }
+        if (dm <= 0L) return "Passo manuale: premi ⏭ quando hai finito"
+        return "Timer " + mmss(s + dm - now)
     }
 
     private fun loadAll(run: JSONObject): Boolean {
@@ -496,6 +504,20 @@ class MainActivity : Activity() {
         ds = dl
         return lines.length() > 0
     }
+
+    private fun ctrlButton(label: String, onClick: () -> Unit): Button {
+        val b = Button(this)
+        b.text = label
+        b.textSize = 15f
+        b.setOnClickListener { onClick() }
+        val lp = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        lp.setMargins(dp(4), dp(8), dp(4), dp(8))
+        b.layoutParams = lp
+        return b
+    }
+
+    private fun servText(end: Long, now: Long): String =
+        "Servizio previsto: " + dayLabel(end) + " ore " + hm(end) + " (mancano " + mmss(end - now) + ")"
 
     private fun showRun() {
         val run = Engine.loadRun(this)
@@ -524,6 +546,9 @@ class MainActivity : Activity() {
         servLabels.clear()
         root.removeAllViews()
         root.addView(tv("Timer cucina", 24f, true))
+        root.addView(button("Stop suono") {
+            (getSystemService(NOTIFICATION_SERVICE) as android.app.NotificationManager).cancelAll()
+        })
 
         val plans = ArrayList<Pair<LongArray, LongArray>?>()
         for (li in 0 until nl) {
@@ -531,14 +556,13 @@ class MainActivity : Activity() {
             val rec = recs[li]
             val factor = line.optDouble("f", 1.0)
             val n = ds[li].size
-            val color = Color.parseColor(colors[li % colors.size])
-            val head = card(color)
+            val head = card(Color.parseColor(colors[li % colors.size]))
             val por = rec.optInt("porzioni", 0)
             head.addView(tv(rec.optString("titolo") + (if (por > 0) " – " + Engine.fmtQ(por * factor) + " persone" else ""), 17f, true))
             if (curs[li] >= 0) {
-                val pl = Engine.plan(line, ds[li], now, curs[li])
+                val pl = Engine.plan(line, ds[li], now)
                 plans.add(pl)
-                val sl = tv("Servizio previsto: " + dayLabel(pl.second[n - 1]) + " ore " + hm(pl.second[n - 1]), 15f)
+                val sl = tv(servText(pl.second[n - 1], now), 15f)
                 servLabels[li] = sl
                 head.addView(sl)
             } else {
@@ -561,82 +585,82 @@ class MainActivity : Activity() {
             }
         }
 
-        root.addView(tv("Da fare adesso", 20f, true))
         for (li in 0 until nl) {
             val cur = curs[li]
             if (cur < 0) continue
             val line = lines.getJSONObject(li)
             val rec = recs[li]
             val d = ds[li]
+            val n = d.size
             val fasi = rec.getJSONArray("fasi")
             val factor = line.optDouble("f", 1.0)
             val f = fasi.getJSONObject(cur)
             val pl = plans[li]!!
-            val running = line.getJSONArray("t0").getLong(cur) > 0L
-            val color = Color.parseColor(colors[li % colors.size])
-            val c = card(color)
-            c.addView(tv("[" + Engine.nome(rec) + "]", 14f, true, Color.parseColor("#555555")))
-            c.addView(tv(hm(pl.first[cur]) + "  " + f.optString("titolo") + (if (running) "  (in corso)" else ""), 18f, true))
-            val cd = tv(countdownText(line, d, cur, now, fasi), 17f, true, Color.parseColor("#B00020"))
+            val started = Engine.started(line)
+            val paused = Engine.paused(line)
+
+            // passo in corso: verde
+            val c = card(Color.parseColor("#D9F2D0"))
+            c.addView(tv("Ora devi fare:  [" + Engine.nome(rec) + "]", 14f, true, Color.parseColor("#555555")))
+            c.addView(tv(hm(pl.first[cur]) + "  " + f.optString("titolo"), 19f, true))
+            val cd = tv(countdownText(line, d, cur, now), 18f, true, Color.parseColor("#B00020"))
             countdowns[li] = cd
             c.addView(cd)
             c.addView(tv(Engine.scaleText(f.optString("testo"), factor), 15f))
-            if (!running) {
-                c.addView(button("FATTO: ho iniziato") {
-                    if (Engine.fatto(this, li)) showRun()
-                })
-                if (cur == line.optInt("from", 0) && now < line.getLong("start")) {
-                    c.addView(button("Rimanda l'inizio di 5 minuti") {
-                        Engine.extend(this, li, 5.0)
-                        showRun()
-                    })
-                }
-            } else {
-                c.addView(button("+5 minuti al timer") {
-                    Engine.extend(this, li, 5.0)
-                    showRun()
-                })
-                c.addView(button("Avanti (salta il timer)") {
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            row.addView(ctrlButton("⏮") { if (Engine.prev(this, li)) showRun() })
+            row.addView(ctrlButton(if (started && !paused) "⏸ Pausa" else "▶ Play") {
+                if (started && !paused) Engine.pause(this, li) else Engine.play(this, li)
+                showRun()
+            })
+            row.addView(ctrlButton("⏭") {
+                if (started) {
                     AlertDialog.Builder(this)
-                        .setMessage("Saltare il timer di " + Engine.nome(rec) + " e passare al prossimo passo?")
+                        .setMessage("Passare al prossimo passo di " + Engine.nome(rec) + "?")
                         .setPositiveButton("Sì") { _, _ ->
-                            Engine.skip(this, li)
+                            Engine.next(this, li)
                             showRun()
                         }
                         .setNegativeButton("No", null)
                         .show()
+                } else {
+                    Engine.next(this, li)
+                    showRun()
+                }
+            })
+            c.addView(row)
+            if (!started && now < line.getLong("start")) {
+                c.addView(button("Rimanda l'inizio di 5 minuti") {
+                    Engine.extend(this, li, 5.0)
+                    showRun()
+                })
+            } else if (started) {
+                c.addView(button("+5 minuti al timer") {
+                    Engine.extend(this, li, 5.0)
+                    showRun()
                 })
             }
             root.addView(c)
+
+            // passo successivo: giallo, gia' aperto
+            if (cur + 1 < n) {
+                val nx = fasi.getJSONObject(cur + 1)
+                val y = card(Color.parseColor("#FFE9B0"))
+                y.addView(tv("Poi:  [" + Engine.nome(rec) + "]", 14f, true, Color.parseColor("#555555")))
+                y.addView(tv(hm(pl.first[cur + 1]) + "  " + nx.optString("titolo") + "  (" + fmtDur(d[cur + 1]) + ")", 17f, true))
+                y.addView(tv(Engine.scaleText(nx.optString("testo"), factor), 15f))
+                root.addView(y)
+            }
         }
 
-        // anteprima del passo successivo (poco prima della fine del timer)
-        val shownNext = HashSet<String>()
-        for (li in 0 until nl) {
-            val cur = curs[li]
-            if (cur < 0) continue
-            val line = lines.getJSONObject(li)
-            if (!Engine.previewVisible(line, recs[li], ds[li], cur, now)) continue
-            val f = recs[li].getJSONArray("fasi").getJSONObject(cur + 1)
-            val c = card(Color.parseColor("#DCE9FF"))
-            c.addView(tv("Prossimo [" + Engine.nome(recs[li]) + "]: " + hm(plans[li]!!.first[cur + 1]) + "  " + f.optString("titolo"), 17f, true))
-            c.addView(tv(Engine.scaleText(f.optString("testo"), line.optDouble("f", 1.0)), 15f))
-            root.addView(c)
-            shownNext.add(li.toString() + ":" + (cur + 1))
-        }
-
-        // prossimi passi di tutte le ricette, in ordine di orario
+        // altri passi di tutte le ricette, in ordine di orario
         class Item(val t: Long, val li: Int, val i: Int)
         val items = ArrayList<Item>()
         for (li in 0 until nl) {
             val cur = curs[li]
             if (cur < 0) continue
-            val line = lines.getJSONObject(li)
-            for (i in cur + 1 until ds[li].size) {
-                if (Engine.finished(line, ds[li], i, now)) continue
-                if (shownNext.contains(li.toString() + ":" + i)) continue
-                items.add(Item(plans[li]!!.first[i], li, i))
-            }
+            for (i in cur + 2 until ds[li].size) items.add(Item(plans[li]!!.first[i], li, i))
         }
         items.sortBy { it.t }
         if (items.isNotEmpty()) {
@@ -652,14 +676,13 @@ class MainActivity : Activity() {
         for (li in 0 until nl) {
             val line = lines.getJSONObject(li)
             val fasi = recs[li].getJSONArray("fasi")
-            for (i in 0 until fasi.length()) {
-                if (i >= line.optInt("from", 0) && Engine.finished(line, ds[li], i, now)) {
-                    if (!anyDone) {
-                        root.addView(tv("Già fatti", 18f, true))
-                        anyDone = true
-                    }
-                    root.addView(tv("✔  [" + Engine.nome(recs[li]) + "] " + fasi.getJSONObject(i).optString("titolo"), 15f, false, Color.GRAY))
+            val c = line.optInt("c", 0)
+            for (i in line.optInt("from", 0) until Math.min(c, fasi.length())) {
+                if (!anyDone) {
+                    root.addView(tv("Già fatti", 18f, true))
+                    anyDone = true
                 }
+                root.addView(tv("✔  [" + Engine.nome(recs[li]) + "] " + fasi.getJSONObject(i).optString("titolo"), 15f, false, Color.GRAY))
             }
         }
 
@@ -700,11 +723,9 @@ class MainActivity : Activity() {
             val line = lines.getJSONObject(li)
             val cur = Engine.current(line, ds[li], now)
             if (cur < 0) continue
-            val fasi = recs[li].getJSONArray("fasi")
-            countdowns[li]?.text = countdownText(line, ds[li], cur, now, fasi)
-            val pl = Engine.plan(line, ds[li], now, cur)
-            val last = pl.second[fasi.length() - 1]
-            servLabels[li]?.text = "Servizio previsto: " + dayLabel(last) + " ore " + hm(last)
+            countdowns[li]?.text = countdownText(line, ds[li], cur, now)
+            val pl = Engine.plan(line, ds[li], now)
+            servLabels[li]?.text = servText(pl.second[ds[li].size - 1], now)
         }
     }
 
