@@ -96,7 +96,7 @@ class MainActivity : Activity() {
     }
 
     override fun onBackPressed() {
-        if (screen == "setup") showList() else super.onBackPressed()
+        if (screen == "setup" || screen == "edit") showList() else super.onBackPressed()
     }
 
     // ---------- utilita' ----------
@@ -206,7 +206,11 @@ class MainActivity : Activity() {
             cb.isChecked = sel.contains(id)
             cb.setPadding(dp(8), dp(12), dp(8), dp(12))
             cb.setOnCheckedChangeListener { _, on -> if (on) sel.add(id) else sel.remove(id) }
-            root.addView(cb)
+            cb.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            val eb = Button(this)
+            eb.text = "✎"
+            eb.setOnClickListener { showEditor(r) }
+            root.addView(rowOf(cb, eb))
         }
         root.addView(tv(" ", 8f))
         root.addView(button("Avanti") {
@@ -218,6 +222,7 @@ class MainActivity : Activity() {
             }
         })
         root.addView(tv("Aggiungere ricette", 18f, true))
+        root.addView(button("+ Scrivi una nuova ricetta a mano") { showEditor(null) })
         root.addView(button("1. Copia istruzioni per l'IA") { copyPrompt() })
         root.addView(button("2. Incolla ricetta dagli appunti") { pasteRecipe() })
         root.addView(button("+ Importa ricetta (file .json)") { pick() })
@@ -285,6 +290,197 @@ class MainActivity : Activity() {
         }
         importText(t)
         showList()
+    }
+
+    // ---------- editor ricetta a mano ----------
+
+    private fun field(hint: String, text: String, multi: Boolean = false): EditText {
+        val e = EditText(this)
+        e.hint = hint
+        e.setText(text)
+        e.textSize = 16f
+        if (multi) {
+            e.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            e.minLines = 2
+        } else {
+            e.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+        }
+        e.layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        return e
+    }
+
+    private fun smallButton(label: String, onClick: () -> Unit): Button {
+        val b = Button(this)
+        b.text = label
+        b.setOnClickListener { onClick() }
+        return b
+    }
+
+    private class RowIng(val box: LinearLayout, val nome: EditText, val qta: EditText, val unita: EditText, val nota: EditText, val orig: JSONObject?)
+    private class RowStep(val box: LinearLayout, val titolo: EditText, val testo: EditText, val durata: EditText, val orig: JSONObject?)
+
+    private fun num(e: EditText): Double = e.text.toString().trim().replace(',', '.').toDoubleOrNull() ?: 0.0
+
+    private fun showEditor(rec: JSONObject?) {
+        screen = "edit"
+        handler.removeCallbacks(ticker)
+        root.removeAllViews()
+        root.addView(tv(if (rec == null) "Nuova ricetta" else "Modifica ricetta", 22f, true))
+
+        val fTit = field("Titolo", rec?.optString("titolo") ?: "")
+        val fBreve = field("Nome breve (es. Ossobuco)", rec?.optString("nome_breve") ?: "")
+        val fPor = numField(if (rec != null) Engine.fmtField(rec.optDouble("porzioni", 4.0)) else "4")
+        val fPrep = numField(if (rec != null) Engine.fmtField(Engine.prepMin(rec)) else "30")
+        root.addView(fTit)
+        root.addView(fBreve)
+        root.addView(rowOf(fPor, labelView("  persone")))
+        root.addView(rowOf(fPrep, labelView("  minuti di avviso per preparare la linea")))
+
+        val ingBox = LinearLayout(this)
+        ingBox.orientation = LinearLayout.VERTICAL
+        val ings = ArrayList<RowIng>()
+        val stepBox = LinearLayout(this)
+        stepBox.orientation = LinearLayout.VERTICAL
+        val steps = ArrayList<RowStep>()
+
+        fun addIng(o: JSONObject?) {
+            val box = LinearLayout(this)
+            box.orientation = LinearLayout.VERTICAL
+            box.setPadding(0, dp(6), 0, dp(6))
+            val nome = EditText(this)
+            nome.hint = "Ingrediente"
+            nome.setText(o?.optString("nome") ?: "")
+            nome.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            nome.layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            val q = o?.optDouble("qta", 0.0) ?: 0.0
+            val qta = numField(if (q > 0.0) Engine.fmtField(q) else "")
+            qta.hint = "qtà"
+            qta.layoutParams = LinearLayout.LayoutParams(dp(80), LinearLayout.LayoutParams.WRAP_CONTENT)
+            val unita = EditText(this)
+            unita.hint = "unità"
+            unita.setText(o?.optString("unita") ?: "")
+            unita.inputType = InputType.TYPE_CLASS_TEXT
+            unita.layoutParams = LinearLayout.LayoutParams(dp(80), LinearLayout.LayoutParams.WRAP_CONTENT)
+            val nota = field("nota (facoltativa)", o?.optString("nota") ?: "")
+            nota.textSize = 14f
+            val row = RowIng(box, nome, qta, unita, nota, o)
+            val del = smallButton("✕") {
+                ings.remove(row)
+                ingBox.removeView(box)
+            }
+            box.addView(rowOf(nome, qta, unita, del))
+            box.addView(nota)
+            ings.add(row)
+            ingBox.addView(box)
+        }
+
+        fun addStep(o: JSONObject?, dur: Double) {
+            val box = card(Color.parseColor("#F4F4F4"))
+            val titolo = field("Titolo del passo", o?.optString("titolo") ?: "")
+            val testo = field("Cosa fare. Quantità che dipendono dalle persone tra graffe: {50 g}", o?.optString("testo") ?: "", true)
+            val durata = numField(Engine.fmtField(dur))
+            val row = RowStep(box, titolo, testo, durata, o)
+            fun move(delta: Int) {
+                val i = steps.indexOf(row)
+                val j = i + delta
+                if (i < 0 || j < 0 || j >= steps.size) return
+                steps.removeAt(i)
+                steps.add(j, row)
+                stepBox.removeView(box)
+                stepBox.addView(box, j)
+            }
+            box.addView(titolo)
+            box.addView(testo)
+            box.addView(rowOf(durata, labelView(" minuti (0 = passo manuale)"),
+                smallButton("▲") { move(-1) }, smallButton("▼") { move(1) },
+                smallButton("✕") {
+                    steps.remove(row)
+                    stepBox.removeView(box)
+                }))
+            steps.add(row)
+            stepBox.addView(box)
+        }
+
+        root.addView(tv("Ingredienti", 18f, true))
+        root.addView(ingBox)
+        root.addView(button("+ Aggiungi ingrediente") { addIng(null) })
+        root.addView(tv("Passi (si susseguono da soli, ognuno con la sua durata)", 18f, true))
+        root.addView(stepBox)
+        root.addView(button("+ Aggiungi passo") { addStep(null, 1.0) })
+
+        if (rec != null) {
+            val ia = rec.optJSONArray("ingredienti") ?: JSONArray()
+            for (i in 0 until ia.length()) addIng(ia.getJSONObject(i))
+            val fa = rec.getJSONArray("fasi")
+            val d = Engine.durs(rec)
+            for (i in 0 until fa.length()) addStep(fa.getJSONObject(i), d[i])
+        } else {
+            addIng(null)
+            addStep(null, 1.0)
+        }
+
+        root.addView(button("SALVA RICETTA") {
+            val titolo = fTit.text.toString().trim()
+            val valid = steps.filter { it.titolo.text.toString().trim().isNotEmpty() }
+            if (titolo.isEmpty()) {
+                Toast.makeText(this, "Manca il titolo", Toast.LENGTH_SHORT).show()
+            } else if (valid.isEmpty()) {
+                Toast.makeText(this, "Serve almeno un passo con il titolo", Toast.LENGTH_SHORT).show()
+            } else {
+                val out = if (rec != null) JSONObject(rec.toString()) else JSONObject()
+                out.put("titolo", titolo)
+                val breve = fBreve.text.toString().trim()
+                if (breve.isNotEmpty()) out.put("nome_breve", breve) else out.remove("nome_breve")
+                out.put("porzioni", Math.max(1, Math.round(num(fPor)).toInt()))
+                out.put("preparazione_min", num(fPrep))
+                val ia = JSONArray()
+                for (r in ings) {
+                    val nome = r.nome.text.toString().trim()
+                    if (nome.isEmpty()) continue
+                    val o = if (r.orig != null) JSONObject(r.orig.toString()) else JSONObject()
+                    o.put("nome", nome)
+                    o.put("qta", num(r.qta))
+                    o.put("unita", r.unita.text.toString().trim())
+                    val nt = r.nota.text.toString().trim()
+                    if (nt.isNotEmpty()) o.put("nota", nt) else o.remove("nota")
+                    ia.put(o)
+                }
+                out.put("ingredienti", ia)
+                val fa = JSONArray()
+                for (r in valid) {
+                    val o = if (r.orig != null) JSONObject(r.orig.toString()) else JSONObject()
+                    o.put("titolo", r.titolo.text.toString().trim())
+                    o.put("testo", r.testo.text.toString().trim())
+                    o.put("durata_min", Math.max(0.0, num(r.durata)))
+                    o.remove("min_prima")
+                    fa.put(o)
+                }
+                out.put("fasi", fa)
+                if (rec != null && !Store.isBundled(rec.optString("id"))) {
+                    Store.save(this, out)
+                } else {
+                    out.remove("id")
+                    Store.saveNew(this, out)
+                }
+                Toast.makeText(this, "Ricetta salvata", Toast.LENGTH_SHORT).show()
+                showList()
+            }
+        })
+        if (rec != null && !Store.isBundled(rec.optString("id"))) {
+            root.addView(button("Elimina ricetta") {
+                AlertDialog.Builder(this)
+                    .setMessage("Eliminare definitivamente questa ricetta?")
+                    .setPositiveButton("Sì") { _, _ ->
+                        Store.delete(this, rec.optString("id"))
+                        sel.remove(rec.optString("id"))
+                        showList()
+                    }
+                    .setNegativeButton("No", null)
+                    .show()
+            })
+        }
+        root.addView(button("Annulla") { showList() })
+        scroll.scrollTo(0, 0)
     }
 
     // ---------- schermata 2: orari, persone e ingredienti ----------

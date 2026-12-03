@@ -56,6 +56,19 @@ object Store {
         File(dir(ctx), "$id.json").writeText(r.toString(2), Charsets.UTF_8)
     }
 
+    fun isBundled(id: String): Boolean = BUNDLED.contains("$id.json")
+
+    fun save(ctx: Context, r: JSONObject) {
+        File(dir(ctx), r.getString("id") + ".json").writeText(r.toString(2), Charsets.UTF_8)
+    }
+
+    fun delete(ctx: Context, id: String) {
+        try {
+            File(dir(ctx), "$id.json").delete()
+        } catch (e: Exception) {
+        }
+    }
+
     fun prefs(ctx: Context) = ctx.getSharedPreferences("timer", Context.MODE_PRIVATE)
 }
 
