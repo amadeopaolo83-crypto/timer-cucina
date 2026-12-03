@@ -312,7 +312,16 @@ class MainActivity : Activity() {
     private fun smallButton(label: String, onClick: () -> Unit): Button {
         val b = Button(this)
         b.text = label
+        b.textSize = 14f
+        b.minWidth = 0
+        b.minimumWidth = 0
+        b.minHeight = 0
+        b.minimumHeight = 0
+        b.setPadding(0, 0, 0, 0)
         b.setOnClickListener { onClick() }
+        val lp = LinearLayout.LayoutParams(dp(46), dp(44))
+        lp.setMargins(dp(3), 0, dp(3), 0)
+        b.layoutParams = lp
         return b
     }
 
@@ -334,7 +343,8 @@ class MainActivity : Activity() {
         root.addView(fTit)
         root.addView(fBreve)
         root.addView(rowOf(fPor, labelView("  persone")))
-        root.addView(rowOf(fPrep, labelView("  minuti di avviso per preparare la linea")))
+        root.addView(tv("Minuti di avviso prima dell'inizio per preparare la linea", 13f, false, Color.GRAY))
+        root.addView(fPrep)
 
         val ingBox = LinearLayout(this)
         ingBox.orientation = LinearLayout.VERTICAL
@@ -355,12 +365,12 @@ class MainActivity : Activity() {
             val q = o?.optDouble("qta", 0.0) ?: 0.0
             val qta = numField(if (q > 0.0) Engine.fmtField(q) else "")
             qta.hint = "qtà"
-            qta.layoutParams = LinearLayout.LayoutParams(dp(80), LinearLayout.LayoutParams.WRAP_CONTENT)
+            qta.layoutParams = LinearLayout.LayoutParams(dp(64), LinearLayout.LayoutParams.WRAP_CONTENT)
             val unita = EditText(this)
             unita.hint = "unità"
             unita.setText(o?.optString("unita") ?: "")
             unita.inputType = InputType.TYPE_CLASS_TEXT
-            unita.layoutParams = LinearLayout.LayoutParams(dp(80), LinearLayout.LayoutParams.WRAP_CONTENT)
+            unita.layoutParams = LinearLayout.LayoutParams(dp(64), LinearLayout.LayoutParams.WRAP_CONTENT)
             val nota = field("nota (facoltativa)", o?.optString("nota") ?: "")
             nota.textSize = 14f
             val row = RowIng(box, nome, qta, unita, nota, o)
@@ -391,7 +401,8 @@ class MainActivity : Activity() {
             }
             box.addView(titolo)
             box.addView(testo)
-            box.addView(rowOf(durata, labelView(" minuti (0 = passo manuale)"),
+            box.addView(tv("Durata in minuti (0 = passo manuale)", 13f, false, Color.GRAY))
+            box.addView(rowOf(durata,
                 smallButton("▲") { move(-1) }, smallButton("▼") { move(1) },
                 smallButton("✕") {
                     steps.remove(row)
