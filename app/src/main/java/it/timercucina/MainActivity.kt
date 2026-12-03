@@ -217,6 +217,9 @@ class MainActivity : Activity() {
                 showSetup(chosen)
             }
         })
+        root.addView(tv("Aggiungere ricette", 18f, true))
+        root.addView(button("1. Copia istruzioni per l'IA") { copyPrompt() })
+        root.addView(button("2. Incolla ricetta dagli appunti") { pasteRecipe() })
         root.addView(button("+ Importa ricetta (file .json)") { pick() })
         scroll.scrollTo(0, 0)
     }
@@ -228,12 +231,13 @@ class MainActivity : Activity() {
         startActivityForResult(i, 77)
     }
 
-    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
-        super.onActivityResult(requestCode, resultCode, data)
-        if (requestCode != 77 || resultCode != RESULT_OK) return
-        val uri = data?.data ?: return
+    private fun importText(txt0: String): Boolean {
         try {
-            val txt = contentResolver.openInputStream(uri)!!.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            var txt = txt0.trim()
+            val i0 = txt.indexOf('{')
+            val i1 = txt.lastIndexOf('}')
+            if (i0 < 0 || i1 <= i0) throw Exception("non trovo il JSON")
+            txt = txt.substring(i0, i1 + 1)
             val r = JSONObject(txt)
             val fasi = r.getJSONArray("fasi")
             if (r.optString("titolo").isBlank() || fasi.length() == 0 || fasi.length() > 90) {
@@ -242,13 +246,44 @@ class MainActivity : Activity() {
             for (i in 0 until fasi.length()) {
                 val f = fasi.getJSONObject(i)
                 f.getString("titolo")
-                if (!f.has("durata_min") && !f.has("min_prima")) throw Exception("manca la durata")
+                if (!f.has("durata_min") && !f.has("min_prima")) throw Exception("manca la durata nel passo " + (i + 1))
             }
             Store.saveNew(this, r)
-            Toast.makeText(this, "Ricetta aggiunta", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Ricetta aggiunta: " + r.optString("titolo"), Toast.LENGTH_SHORT).show()
+            return true
         } catch (e: Exception) {
             Toast.makeText(this, "Ricetta non valida: " + e.message, Toast.LENGTH_LONG).show()
+            return false
         }
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != 77 || resultCode != RESULT_OK) return
+        val uri = data?.data ?: return
+        try {
+            val txt = contentResolver.openInputStream(uri)!!.bufferedReader(Charsets.UTF_8).use { it.readText() }
+            importText(txt)
+        } catch (e: Exception) {
+            Toast.makeText(this, "Impossibile leggere il file", Toast.LENGTH_LONG).show()
+        }
+        showList()
+    }
+
+    private fun copyPrompt() {
+        val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("istruzioni", Prompt.TEXT))
+        Toast.makeText(this, "Istruzioni copiate. Incollale in ChatGPT, Claude o Gemini e allega PDF o foto della ricetta.", Toast.LENGTH_LONG).show()
+    }
+
+    private fun pasteRecipe() {
+        val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        val t = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString() ?: ""
+        if (t.isBlank()) {
+            Toast.makeText(this, "Appunti vuoti: copia prima la risposta dell'IA", Toast.LENGTH_LONG).show()
+            return
+        }
+        importText(t)
         showList()
     }
 
